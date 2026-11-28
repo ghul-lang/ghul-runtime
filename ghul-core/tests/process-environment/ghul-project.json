@@ -1,5 +1,5 @@
 {
-    "name": "system-environment",
+    "name": "process-environment",
     "targets": ["wasm", "llvm"],
     "sources": ["*.ghul"],
     "diagnostics": { "suppress": ["assembly-attribute-unmatched"] },

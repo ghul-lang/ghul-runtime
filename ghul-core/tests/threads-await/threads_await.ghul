@@ -1,11 +1,19 @@
 use default
 use Concurrency
 
+// Keeps the calling thread busy for `milliseconds`, as work would.
+spin(milliseconds: int) is
+    let until = Time.monotonic_ms() + long(milliseconds)
+
+    while Time.monotonic_ms() < until do
+    od
+si
+
 // An asynchronous function awaits a thread's result; waiting for the task
 // blocks until the thread hands its completion back, rather than throwing
 // because nothing on this thread can complete it.
 answer() -> Concurrency.Future[int] is
-    let worker = start(() => (Tasks.Thread.sleep(20); 6 * 7))
+    let worker = start(() => (spin(20); 6 * 7))
     let result = await worker
 
     return result
@@ -40,7 +48,7 @@ write_line("finished {finished().result}")
 let order = LIST[string]()
 
 slow() -> Concurrency.Future is
-    await start(() is Tasks.Thread.sleep(200) si)
+    await start(() is spin(200) si)
     order.add("thread")
 si
 
@@ -61,7 +69,7 @@ Concurrency.Future.run(() is flag.store(true) si)
 
 let waiter = start(() -> int is
     while !flag.load() do
-        Tasks.Thread.sleep(1)
+        spin(1)
     od
 
     return 7
@@ -71,7 +79,7 @@ write_line("joined {waiter.join()}")
 
 // Several threads awaited from one function, each resuming it in turn.
 sum() -> Concurrency.Future[int] is
-    let workers = [start(() => (Tasks.Thread.sleep(5 * i); i)) for i in 1::4] |> LIST()
+    let workers = [start(() => (spin(5 * i); i)) for i in 1::4] |> LIST()
     let total mut = 0
 
     for w in workers do

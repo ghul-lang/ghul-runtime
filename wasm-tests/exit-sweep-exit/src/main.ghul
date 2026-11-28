@@ -9,5 +9,5 @@ entry() is
     writer.write("left open by an exit")
 
     write_line("exiting")
-    Ghul.ENVIRONMENT.instance.exit(3)
+    Process.exit(3)
 si

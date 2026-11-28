@@ -18,9 +18,8 @@ write_line("div_rem: {quotient} {remainder}")
 let (q, r) = bigint.div_rem(1000n, -7n)
 write_line("div_rem tuple: {q} {r}")
 
-// the command line: the executable first
-let line = System.Environment.get_command_line_args()
-write_line("command line has {line.count} element(s)")
+// the arguments, without the program itself
+write_line("arguments: {Process.arguments().count}")
 
 // ranges over the small integer types
 write_line("ubyte: {(250ub::255ub) |> map(b => int(b)) |> join(",")}")

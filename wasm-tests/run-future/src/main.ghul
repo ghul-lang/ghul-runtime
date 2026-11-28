@@ -52,9 +52,9 @@ catch e: Ghul.InvalidOperationException
     write_line("caught it through a body too: {e == thrown}")
 yrt
 
-let started = System.Environment.tick_count64
+let started = Time.monotonic_ms()
 run(sleep(20))
-write_line("slept at least 20 ms: {System.Environment.tick_count64 - started >= 20L}")
+write_line("slept at least 20 ms: {Time.monotonic_ms() - started >= 20L}")
 
 // A blocks on X; the loop then runs B, which blocks on Y. X completes
 // first, but A resumes only after B does.

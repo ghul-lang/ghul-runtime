@@ -1,0 +1,31 @@
+namespace Tests is
+    use Ghul
+
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    use Ghul.Reflection.optional_underlying_type
+
+    @TestClass()
+    class OptionalReflectionShould is
+        init() is
+        si
+
+        @Test()
+        optional_underlying_type_of_a_value_type_optional_is_the_value_type() is
+            is_true(optional_underlying_type(typeof int?) =~ typeof int)
+        si
+
+        @Test()
+        optional_underlying_type_of_a_maybe_is_its_element_type() is
+            is_true(optional_underlying_type(typeof Ghul.MAYBE[string]) =~ typeof string)
+        si
+
+        @Test()
+        optional_underlying_type_of_a_type_that_is_not_optional_is_null() is
+            is_false(optional_underlying_type(typeof int)?)
+            is_false(optional_underlying_type(typeof string)?)
+        si
+    si
+si

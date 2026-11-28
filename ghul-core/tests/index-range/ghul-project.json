@@ -1,5 +1,5 @@
 {
-    "name": "thread-sleep",
+    "name": "index-range",
     "targets": ["wasm", "llvm"],
     "sources": ["*.ghul"],
     "diagnostics": { "suppress": ["assembly-attribute-unmatched"] },

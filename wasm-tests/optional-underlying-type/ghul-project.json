@@ -1,0 +1,8 @@
+{
+    "name": "optional-underlying-type",
+    "targets": ["wasm", "llvm"],
+    "language": { "reflection": "all" },
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

@@ -2,11 +2,6 @@ namespace Concurrency is
     use Collections.LIST
     use Collections.QUEUE
 
-    use System.Runtime.CompilerServices.AsyncMethodBuilder
-    use System.Runtime.CompilerServices.IAsyncStateMachine
-    use System.Runtime.CompilerServices.INotifyCompletion
-    use System.Runtime.CompilerServices.ICriticalNotifyCompletion
-
     // Tasks run by the thread that started them. Nothing runs
     // concurrently on one thread: a continuation is queued when what it
     // waits for completes, and the queue is run by whatever waits for a
@@ -567,7 +562,7 @@ namespace Concurrency is
     si
 
     /// What `await` reads a `Future` through.
-    class TASK_AWAITER: ICriticalNotifyCompletion is
+    class TASK_AWAITER: CriticalNotifyCompletion is
         _task: Future
 
         /// - task: the task awaited
@@ -601,7 +596,7 @@ namespace Concurrency is
     si
 
     /// What `await` reads a `Future[T]` through.
-    class TASK_AWAITER[T]: ICriticalNotifyCompletion is
+    class TASK_AWAITER[T]: CriticalNotifyCompletion is
         _task: Future[T]
 
         /// - task: the task awaited
@@ -639,7 +634,7 @@ namespace Concurrency is
     /// What `await Future.yield()` reads: it never completes at once, so the
     /// awaiting function carries on only once queued work ahead of it has
     /// run.
-    class YIELD_AWAITABLE: ICriticalNotifyCompletion is
+    class YIELD_AWAITABLE: CriticalNotifyCompletion is
         init() is si
 
         /// The awaitable itself.
@@ -680,7 +675,7 @@ namespace Concurrency is
         /// Runs the function until it first suspends.
         ///
         /// - state_machine: the function's state machine
-        start[S: IAsyncStateMachine](state_machine: S ref) is
+        start[S: AsyncStateMachine](state_machine: S ref) is
             state_machine!.move_next()
         si
 
@@ -702,13 +697,13 @@ namespace Concurrency is
         /// Has nothing to keep: the state machine is an object already.
         ///
         /// - state_machine: ignored
-        set_state_machine(state_machine: IAsyncStateMachine) is si
+        set_state_machine(state_machine: AsyncStateMachine) is si
 
         /// Resumes the function once `awaiter` completes.
         ///
         /// - awaiter: what the function waits for
         /// - state_machine: the function's state machine
-        await_on_completed[A: INotifyCompletion, S: IAsyncStateMachine](awaiter: A ref, state_machine: S ref) is
+        await_on_completed[A: NotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
             awaiter!.on_completed(() is machine.move_next() si)
@@ -718,7 +713,7 @@ namespace Concurrency is
         ///
         /// - awaiter: what the function waits for
         /// - state_machine: the function's state machine
-        await_unsafe_on_completed[A: ICriticalNotifyCompletion, S: IAsyncStateMachine](awaiter: A ref, state_machine: S ref) is
+        await_unsafe_on_completed[A: CriticalNotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
             awaiter!.unsafe_on_completed(() is machine.move_next() si)
@@ -739,7 +734,7 @@ namespace Concurrency is
         /// Runs the function until it first suspends.
         ///
         /// - state_machine: the function's state machine
-        start[S: IAsyncStateMachine](state_machine: S ref) is
+        start[S: AsyncStateMachine](state_machine: S ref) is
             state_machine!.move_next()
         si
 
@@ -763,13 +758,13 @@ namespace Concurrency is
         /// Has nothing to keep: the state machine is an object already.
         ///
         /// - state_machine: ignored
-        set_state_machine(state_machine: IAsyncStateMachine) is si
+        set_state_machine(state_machine: AsyncStateMachine) is si
 
         /// Resumes the function once `awaiter` completes.
         ///
         /// - awaiter: what the function waits for
         /// - state_machine: the function's state machine
-        await_on_completed[A: INotifyCompletion, S: IAsyncStateMachine](awaiter: A ref, state_machine: S ref) is
+        await_on_completed[A: NotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
             awaiter!.on_completed(() is machine.move_next() si)
@@ -779,7 +774,7 @@ namespace Concurrency is
         ///
         /// - awaiter: what the function waits for
         /// - state_machine: the function's state machine
-        await_unsafe_on_completed[A: ICriticalNotifyCompletion, S: IAsyncStateMachine](awaiter: A ref, state_machine: S ref) is
+        await_unsafe_on_completed[A: CriticalNotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
             awaiter!.unsafe_on_completed(() is machine.move_next() si)
@@ -831,7 +826,7 @@ namespace Concurrency is
         /// - milliseconds: how long to wait
         /// - state: what completes
         after(milliseconds: int, state: TASK_STATE) static is
-            _here._timers.add((System.Environment.tick_count64 + cast long(milliseconds), state))
+            _here._timers.add((Time.monotonic_ms() + cast long(milliseconds), state))
         si
 
         /// The calling thread's inbox, made the first time, counting one
@@ -898,14 +893,14 @@ namespace Concurrency is
             if _ready.count == 0 /\ _inbox? then
                 if _timers.count > 0 then
                     let earliest = _earliest_timer()
-                    let remaining = _timers[earliest].due - System.Environment.tick_count64
+                    let remaining = _timers[earliest].due - Time.monotonic_ms()
                     let wait = if milliseconds >= 0L /\ milliseconds < remaining then milliseconds else remaining fi
 
                     if wait > 0L then
                         _inbox!.wait(wait)
                     fi
 
-                    if System.Environment.tick_count64 >= _timers[earliest].due then
+                    if Time.monotonic_ms() >= _timers[earliest].due then
                         let (_, state) = _timers[earliest]
 
                         _timers.remove_at(earliest)
@@ -994,13 +989,13 @@ namespace Concurrency is
             fi
 
             let earliest = _earliest_timer()
-            let remaining = _timers[earliest].due - System.Environment.tick_count64
+            let remaining = _timers[earliest].due - Time.monotonic_ms()
 
             if remaining > 0L then
                 _inbox!.wait(if remaining < LIVE_CHECK_MILLISECONDS then remaining else LIVE_CHECK_MILLISECONDS fi)
             fi
 
-            if System.Environment.tick_count64 >= _timers[earliest].due then
+            if Time.monotonic_ms() >= _timers[earliest].due then
                 let (_, state) = _timers[earliest]
 
                 _timers.remove_at(earliest)
@@ -1037,11 +1032,11 @@ namespace Concurrency is
             _timers.remove_at(earliest)
 
             // The host's sleep can end early, so the clock decides.
-            let remaining mut = due - System.Environment.tick_count64
+            let remaining mut = due - Time.monotonic_ms()
 
             while remaining > 0L do
                 _host_sleep(if remaining < cast long(int.max_value) then cast int(remaining) else int.max_value fi)
-                remaining = due - System.Environment.tick_count64
+                remaining = due - Time.monotonic_ms()
             od
 
             state.complete()

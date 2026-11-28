@@ -1,9 +1,8 @@
-// .NET's index and range types, under the names .NET gives them, so code
-// written against `System.Index` and `System.Range` builds on both targets.
+// The index and range values that from-the-end positions and range indexes
+// build: .NET's System.Index and System.Range, under their ghūl names.
 @@suppress("non-upper-snake-case-name")
 
-namespace System is
-    use Ghul.ArgumentOutOfRangeException
+namespace Ghul is
 
     /// A position in a sequence, counted from its start or back from its end.
     struct Index is
@@ -57,7 +56,7 @@ namespace System is
 
     /// The part of a sequence between two indexes, the start included and
     /// the end not.
-    struct Range is
+    struct IndexRange is
         /// Where the range starts.
         start: Index
 
@@ -74,17 +73,17 @@ namespace System is
         si
 
         /// The range covering a whole sequence.
-        all: Range static => Range(Index.start, Index.end)
+        all: IndexRange static => IndexRange(Index.start, Index.end)
 
         /// The range from `start` to the end of a sequence.
         ///
         /// - start: where the range starts
-        start_at(start: Index) -> Range static => Range(start, Index.end)
+        start_at(start: Index) -> IndexRange static => IndexRange(start, Index.end)
 
         /// The range from the start of a sequence up to but not including `end`.
         ///
         /// - end: where the range ends, not included
-        end_at(end: Index) -> Range static => Range(Index.start, end)
+        end_at(end: Index) -> IndexRange static => IndexRange(Index.start, end)
 
         /// The range as .NET writes it: its two indexes either side of `..`.
         to_string() -> string => "{start.to_string()}..{end.to_string()}"

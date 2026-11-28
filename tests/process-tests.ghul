@@ -96,24 +96,6 @@ namespace Tests is
             is_true(Concurrency.run(_ticks_while_running()) > 0)
         si
 
-        @Test()
-        Run_ThroughIOProcess_WaitsForTheResult() is
-            let result = IO.Process.run("/bin/sh", ["-c", "printf out; exit 3"])
-
-            are_equal("out", result.output)
-            are_equal(3, result.exit_code)
-        si
-
-        @Test()
-        Run_MissingProgramThroughIOProcess_ThrowsFileNotFound() is
-            try
-                IO.Process.run("ghul-no-such-program", [])
-                fail("expected IO.FileNotFoundException")
-            catch e: IO.FileNotFoundException
-                is_true(e.message.contains("ghul-no-such-program"))
-            yrt
-        si
-
         _ticks_while_running() -> Concurrency.Future[int] static is
             let running = Process.run("/bin/sh", ["-c", "sleep 0.3"])
             let ticks mut = 0

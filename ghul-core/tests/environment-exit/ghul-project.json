@@ -1,9 +1,0 @@
-{
-    "name": "environment-exit",
-    "targets": ["wasm"],
-    "sources": ["*.ghul"],
-    "diagnostics": { "suppress": ["assembly-attribute-unmatched"] },
-    "dependencies": {
-        "ghul-runtime": { "path": "../../.." }
-    }
-}
