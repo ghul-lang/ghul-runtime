@@ -8,7 +8,7 @@ console come from the .NET base class library; on WasmGC none of that
 exists, so it is supplied here and compiled into the program.
 
 A type GHUL.md documents under a ghūl name, in `Ghul`, `Collections`,
-`Text` or `IO`, carries that name, settled in
+`Text`, `IO`, `Concurrency`, `Process` or `Time`, carries that name, settled in
 [ghul-lang/ghul#3230](https://github.com/ghul-lang/ghul/issues/3230); a .NET
 type that ghūl does not rename, such as `System.Guid` or
 `System.Reflection.FieldInfo`, is declared under its .NET name and namespace.
@@ -172,8 +172,8 @@ task that threw throws `Ghul.AggregateException` holding the exception from
 
 The library declares what the compiler's lowering of an asynchronous function
 and the common task members need: `completed_task`, `from_result`,
-`from_exception`, `delay`, `yield`, `run`, `when_all`, `continue_with`,
-`configure_await` and `TaskExtensions.unwrap`.
+`from_exception`, `delay`, `yield`, `run`, `when_all`, `continue_with` and
+`configure_await`.
 
 ## Testing
 

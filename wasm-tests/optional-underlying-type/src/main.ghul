@@ -1,0 +1,11 @@
+// The type an optional type holds, for a value type's optional and a MAYBE,
+// and none for a type that is not optional.
+use IO.Std.write_line
+use Ghul.Reflection.optional_underlying_type
+
+entry() is
+    write_line("int?: {optional_underlying_type(typeof int?) =~ typeof int}")
+    write_line("MAYBE[string]: {optional_underlying_type(typeof Ghul.MAYBE[string]) =~ typeof string}")
+    write_line("int: {optional_underlying_type(typeof int)?}")
+    write_line("string: {optional_underlying_type(typeof string)?}")
+si

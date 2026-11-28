@@ -11,7 +11,7 @@ entry() is
     write_line("same environment: {env == Ghul.ENVIRONMENT.instance}")
 
     write_line("arguments: {Process.arguments().count}")
-    write_line("path is the environment's: {Process.path() =~ Ghul.ENVIRONMENT.instance.process_path}")
+    write_line("path is absent or a file: {if let path = Process.path() then IO.File.exists(path) else true fi}")
     write_line("memory is not negative: {Process.memory() >= 0L}")
 
     let before = Time.monotonic_ms()

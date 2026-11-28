@@ -10,8 +10,18 @@ namespace Process is
     /// out what the program has written to standard output.
     ///
     /// - status: the process's exit status
+    @IF.dotnet()
     exit(status: int) is
-        Ghul.ENVIRONMENT.instance.exit(status)
+        System.Environment.exit(status)
+    si
+
+    /// Ends the process with `status` as its exit status, after writing
+    /// out what the program has written to standard output.
+    ///
+    /// - status: the process's exit status
+    @IF.source_core()
+    exit(status: int) is
+        Ghul.Internal.HOST_PROCESS.exit(status)
     si
 
     /// The arguments the program was started with, in order, without the
@@ -35,7 +45,18 @@ namespace Process is
 
     /// The path of the executable the process is running, or null where
     /// there is none, as on the wasm target.
-    path() -> string? => Ghul.ENVIRONMENT.instance.process_path
+    @IF.dotnet()
+    path() -> string? => System.Environment.process_path
+
+    /// The path of the executable the process is running, or null where
+    /// there is none, as on the wasm target.
+    @IF.llvm()
+    path() -> string? => Ghul.Internal.HOST_PROCESS.path()
+
+    /// The path of the executable the process is running, or null where
+    /// there is none, as on the wasm target.
+    @IF.wasm()
+    path() -> string? => null
 
     /// The bytes of physical memory the process occupies: its resident
     /// set, or its working set where the system calls it that. Reading it
@@ -77,6 +98,17 @@ namespace Concurrency is
 si
 
 namespace Ghul.Internal is
+    // What the host does to and says about the running process.
+    @IF.source_core()
+    class HOST_PROCESS is
+        @intrinsic("host.exit")
+        exit(status: int) static
+
+        @IF.llvm()
+        @intrinsic("host.process_path")
+        path() -> string? static
+    si
+
     // What the host measures about the running process.
     @IF.source_core()
     class HOST_MEASURES is

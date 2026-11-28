@@ -1,6 +1,6 @@
 // Process.run's outcomes: a program that ran, whatever its exit status, a
-// program that does not exist, the failure recovered through Ghul.Error,
-// and IO.Process.run, which waits and throws.
+// program that does not exist, and the failure recovered through
+// Ghul.Error.
 use IO.Std.write_line
 use Concurrency.run
 
@@ -35,12 +35,4 @@ entry() is
     let other: Ghul.Error = Process.Error.OTHER("could not fork")
 
     write_line("other through the trait: {other.message}")
-
-    write_line("waited: {IO.Process.run("/bin/sh", ["-c", "exit 5"]).exit_code}")
-
-    try
-        IO.Process.run("ghul-no-such-program", [])
-    catch e: IO.FileNotFoundException
-        write_line("thrown: {e.message.contains("ghul-no-such-program")}")
-    yrt
 si

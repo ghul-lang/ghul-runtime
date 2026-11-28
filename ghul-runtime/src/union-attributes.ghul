@@ -1,6 +1,5 @@
 namespace Ghul.Internal is
     use ARRAY = Ghul.Intrinsics.Staging.ARRAY
-    use System
 
     // Marker attribute emitted by the compiler on the .NET class
     // generated for a ghūl `union` type. Lets the reflection layer

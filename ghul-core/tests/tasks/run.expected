@@ -8,6 +8,5 @@ from_result: 7
 completed: true
 continue_with: 21
 when_all: 2 4 6
-unwrap: 10
 run: 42
 never completes: a task was waited for that nothing can complete

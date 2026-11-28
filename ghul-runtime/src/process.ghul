@@ -1,39 +1,3 @@
-namespace IO is
-    use Collections.Iterable
-
-    /// What running a program with `Process.run` gave: its exit status and
-    /// everything it wrote to standard output and standard error.
-    class ProcessResult(exit_code: int, output: string, error: string) is
-        /// The program's exit status. A program killed by a signal has 128
-        /// plus the signal's number, as .NET reports it.
-        exit_code: int
-
-        /// Everything the program wrote to standard output.
-        output: string
-
-        /// Everything the program wrote to standard error.
-        error: string
-    si
-
-    /// Runs other programs, waiting for each to finish.
-    class Process is
-        /// Runs `file_name` with `arguments` to completion and waits for it,
-        /// as `Process.run` does. Throws `IO.FileNotFoundException` where
-        /// the program cannot be found or is not allowed to run, and
-        /// `Ghul.InvalidOperationException` where it cannot be started for
-        /// any other reason.
-        ///
-        /// - file_name: the program to run; a name with no directory is
-        ///   looked for on the `PATH`
-        /// - arguments: the arguments to pass, each as one argument
-        run(file_name: string, arguments: Iterable[string]) -> ProcessResult static is
-            let output = Ghul.Internal.PROCESS_HOST.run_and_wait(file_name, arguments)
-
-            return ProcessResult(output.exit_code, output.output, output.error)
-        si
-    si
-si
-
 namespace Process is
     use Collections.Iterable
     use Collections.LIST
@@ -157,26 +121,8 @@ namespace Ghul.Internal is
     use Output = Process.Output
     use Error = Process.Error
 
-    // What Process.run needs from the host, and a way to reach Process.run
-    // from inside namespace IO, where `Process` names the IO.Process class.
+    // What Process.run needs from the host.
     class PROCESS_HOST is
-        // Runs the program and waits for it, throwing where it could not start.
-        run_and_wait(file_name: string, arguments: Iterable[string]) -> Output static is
-            let result = Concurrency.run(Process.run(file_name, arguments))
-
-            if let failed: Ghul.Result.ERROR = result then
-                let error = failed.error
-
-                if isa Error.OTHER(error) then
-                    throw Ghul.InvalidOperationException("Could not run {file_name}: {error.message}")
-                fi
-
-                throw IO.FileNotFoundException("Could not run {file_name}: {error.message}")
-            fi
-
-            return result!
-        si
-
         // The failure .NET reports for a program it could not start, by its
         // native error code, which is a Win32 error on Windows and an errno
         // elsewhere: ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND, then

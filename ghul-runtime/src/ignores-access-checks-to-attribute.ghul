@@ -1,6 +1,6 @@
 @@IF.dotnet()
 namespace System.Runtime.CompilerServices is
-    use System.Attribute
+    use Ghul.Attribute
 
     // Applied to an assembly, lets its code reach the non-public types
     // and members of the named assembly. The runtime honours it by name,

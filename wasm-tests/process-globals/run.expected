@@ -1,7 +1,7 @@
 variable: set
 same environment: true
 arguments: 0
-path is the environment's: true
+path is absent or a file: true
 memory is not negative: true
 the monotonic clock advanced at least 20: true
 processors: 1

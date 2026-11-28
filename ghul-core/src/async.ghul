@@ -1,12 +1,12 @@
-namespace System.Runtime.CompilerServices is
-    // What the compiler's lowering of an asynchronous function uses, as .NET
-    // names it: the state machine the function becomes, the awaiter shapes,
-    // and the attribute naming the builder a task-like type is driven by.
+namespace Concurrency is
+    // What the compiler's lowering of an asynchronous function uses: the
+    // state machine the function becomes, the awaiter shapes, and the
+    // attribute naming the builder a task-like type is driven by.
     // The task-like types and their builders are declared by the libraries
     // that offer them, such as the core's `Future`.
 
     /// The state machine an asynchronous function compiles to.
-    trait IAsyncStateMachine open is
+    trait AsyncStateMachine open is
         /// Runs the machine until it next suspends or finishes.
         move_next();
 
@@ -14,11 +14,11 @@ namespace System.Runtime.CompilerServices is
         /// that is a class has nothing to do here.
         ///
         /// - state_machine: the copy the builder keeps
-        set_state_machine(state_machine: IAsyncStateMachine);
+        set_state_machine(state_machine: AsyncStateMachine);
     si
 
     /// An awaiter that runs a continuation once what was awaited completes.
-    trait INotifyCompletion open is
+    trait NotifyCompletion open is
         /// Runs `continuation` once what was awaited completes.
         ///
         /// - continuation: what to run
@@ -27,7 +27,7 @@ namespace System.Runtime.CompilerServices is
 
     /// An awaiter that can run a continuation without flowing an execution
     /// context to it.
-    trait ICriticalNotifyCompletion: INotifyCompletion open is
+    trait CriticalNotifyCompletion: NotifyCompletion open is
         /// Runs `continuation` once what was awaited completes.
         ///
         /// - continuation: what to run
@@ -46,111 +46,5 @@ namespace System.Runtime.CompilerServices is
         init(builder_type: Ghul.Type) is
             self.builder_type = builder_type
         si
-    si
-si
-
-namespace System.Runtime.ExceptionServices is
-    /// An exception captured so that it can be thrown again.
-    class ExceptionDispatchInfo is
-        _exception: Ghul.Exception
-
-        init(exception: Ghul.Exception) is
-            _exception = exception
-        si
-
-        /// The exception that was captured.
-        source_exception: Ghul.Exception => _exception
-
-        /// Captures `exception` so that it can be thrown again.
-        ///
-        /// - exception: the exception to capture
-        capture(exception: Ghul.Exception) -> ExceptionDispatchInfo static =>
-            ExceptionDispatchInfo(exception)
-
-        /// Throws the captured exception again.
-        `throw() is
-            throw _exception
-        si
-    si
-si
-
-namespace System is
-    /// The members of .NET's `System.Environment` the wasm target has: the
-    /// time since the program started, for measuring intervals, reading and
-    /// writing a variable, the working directory, the command line, and ending
-    /// the process. The whole environment and the arguments are
-    /// `Ghul.Environment`.
-    class Environment is
-        /// Milliseconds since the program started, which only ever increase.
-        tick_count64: long static => cast long(_monotonic_milliseconds())
-
-        /// Milliseconds since the program started, which only ever increase
-        /// until they no longer fit in an `int`.
-        tick_count: int static => cast int(tick_count64)
-
-        /// The bytes of physical memory the process occupies: the resident
-        /// set, or the working set where the system calls it that. It reads
-        /// the figure without collecting, and is 0 where the host cannot say.
-        working_set: long static => cast long(_working_set_bytes())
-
-        /// The value of the environment variable `name`, or absent if it is not set.
-        ///
-        /// - name: the variable's name
-        get_environment_variable(name: string) -> string? static =>
-            Ghul.ENVIRONMENT.instance[name]
-
-        /// Sets the environment variable `name` to `value`, or removes it
-        /// where `value` is null or empty, as .NET does.
-        ///
-        /// - name: the variable's name
-        /// - value: its new value
-        set_environment_variable(name: string, value: string?) static is
-            Ghul.ENVIRONMENT.instance[name] = if value? /\ value.length > 0 then value else null fi
-        si
-
-        /// The working directory, as `IO.Directory` reads and sets it.
-        current_directory: string public static => IO.Directory.get_current_directory(),
-            = path is
-                IO.Directory.set_current_directory(path)
-            si
-
-        /// The command line the program was started with: the path of the
-        /// executable first, then the arguments in order. Where there is no
-        /// executable, as on the wasm target, the first element is empty.
-        get_command_line_args() -> ARRAY[string] static is
-            let arguments = Ghul.ENVIRONMENT.arguments
-            let result = Ghul._array_new[string](arguments.count + 1)
-
-            Ghul._array_set(result, 0, Ghul.ENVIRONMENT.instance.process_path ?? "")
-
-            let i mut = 0
-
-            while i < arguments.count do
-                Ghul._array_set(result, i + 1, arguments[i])
-                i = i + 1
-            od
-
-            return result
-        si
-
-        /// How many processors the program can run on: 1 on the source-core
-        /// targets, which run one thread.
-        processor_count: int static => 1
-
-        /// Ends the process with `exit_code` as its exit status, after writing
-        /// out what the program has written to standard output.
-        ///
-        /// - exit_code: the process's exit status
-        exit(exit_code: int) static is
-            Ghul.ENVIRONMENT.instance.exit(exit_code)
-        si
-
-        // Milliseconds since the program started, as the host measures them.
-        @intrinsic("host.monotonic_milliseconds")
-        _monotonic_milliseconds() -> double static
-
-        // The process's resident memory, as the host measures it.
-        @intrinsic("host.working_set_bytes")
-        _working_set_bytes() -> double static
     si
 si

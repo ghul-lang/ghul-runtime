@@ -1,8 +1,6 @@
 // wasm runs one thread, so it has none of this.
 @IF.not.wasm()
 namespace Concurrency is
-    use System.Runtime.CompilerServices.ICriticalNotifyCompletion
-
     /// Starts a thread running `body`, with a stack of 8 MB, and answers
     /// the thread, whose `join` waits for it and answers what `body` did.
     ///
@@ -62,7 +60,7 @@ namespace Concurrency is
     si
 
     /// What `await` reads a `Thread` through.
-    class ThreadAwaiter: ICriticalNotifyCompletion is
+    class ThreadAwaiter: CriticalNotifyCompletion is
         _thread: Thread
         _run: _THREAD_RUN
 
@@ -130,7 +128,7 @@ namespace Concurrency is
     si
 
     /// What `await` reads a `Thread[T]` through.
-    class ThreadAwaiter[T]: ICriticalNotifyCompletion is
+    class ThreadAwaiter[T]: CriticalNotifyCompletion is
         _thread: Thread[T]
         _run: _THREAD_RUN
 
@@ -193,7 +191,7 @@ namespace Concurrency is
         _waiters: Collections.LIST[(inbox: Ghul.Internal.INBOX, continuation: () -> void)]
 
         @IF.dotnet()
-        _thread: Tasks.Thread
+        _thread: System.Threading.Thread
 
         @IF.dotnet()
         _completion: Concurrency.Completer
@@ -320,8 +318,8 @@ namespace Concurrency is
 
         @IF.dotnet()
         _start(stack_size: int) is
-            _completion = Concurrency.Completer(Tasks.TaskCreationOptions.RUN_CONTINUATIONS_ASYNCHRONOUSLY)
-            _thread = Tasks.Thread(System.Threading.ThreadStart(_execute), if stack_size > 0 then stack_size else DEFAULT_STACK_SIZE fi)
+            _completion = Concurrency.Completer(System.Threading.Tasks.TaskCreationOptions.RUN_CONTINUATIONS_ASYNCHRONOUSLY)
+            _thread = System.Threading.Thread(System.Threading.ThreadStart(_execute), if stack_size > 0 then stack_size else DEFAULT_STACK_SIZE fi)
             _thread.start()
         si
 

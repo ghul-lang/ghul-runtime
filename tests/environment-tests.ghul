@@ -142,14 +142,6 @@ namespace Tests is
             are_equal("eighth", map[_probe_name])
         si
 
-        @Test()
-        Environment_ProcessPath_IsAnExecutableThatExists() is
-            let path = Ghul.ENVIRONMENT.instance.process_path
-
-            is_true(path?)
-            is_true(IO.File.exists(path!))
-        si
-
         // On .NET the version is the entry assembly's informational version:
         // here the test host's, which carries one.
         @Test()

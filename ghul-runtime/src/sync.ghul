@@ -287,7 +287,7 @@ namespace Concurrency is
     // thread's own loop, never inside whoever completes it.
     @IF.dotnet()
     _new_completer[T]() -> Completer[T] =>
-        Completer[T](Tasks.TaskCreationOptions.RUN_CONTINUATIONS_ASYNCHRONOUSLY)
+        Completer[T](System.Threading.Tasks.TaskCreationOptions.RUN_CONTINUATIONS_ASYNCHRONOUSLY)
 
     @IF.source_core()
     _new_completer[T]() -> Completer[T] => Completer[T]()

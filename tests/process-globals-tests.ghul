@@ -35,7 +35,10 @@ namespace Tests is
 
         @Test()
         path_is_the_executable_path() is
-            is_true(Process.path() =~ System.Environment.process_path)
+            let path = Process.path()
+
+            is_true(path =~ System.Environment.process_path)
+            is_true(path? /\ IO.File.exists(path))
         si
 
         @Test()

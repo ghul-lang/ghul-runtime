@@ -180,7 +180,7 @@ namespace Json is
             return Ghul.Reflection.Activator.create_instance(type, [from_json(json, underlying)])
         fi
 
-        let target = System.Nullable.get_underlying_type(type) ?? type
+        let target = Ghul.Reflection.optional_underlying_type(type) ?? type
 
         if target =~ typeof bool then
             return as_bool(json)!

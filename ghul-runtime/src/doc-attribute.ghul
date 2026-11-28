@@ -1,6 +1,5 @@
 @@IF.dotnet()
 namespace Ghul.Internal is
-    use System
 
     // Attribute the compiler emits on a type or member declared with a
     // `///` doc comment. Carries the comment's text, Markdown with the
