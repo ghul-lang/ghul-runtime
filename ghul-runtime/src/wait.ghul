@@ -1,0 +1,120 @@
+namespace Ghul.Internal is
+    use Collections.LIST
+    use Concurrency.Future
+    use Concurrency.Completer
+
+    // A leaf wait is a wait on something outside the code that awaits it:
+    // the clock, a lock, a channel, later a socket. Every leaf wait starts
+    // here, saying how to abandon it, so whatever comes to cancel waits
+    // finds each one in one place rather than in every leaf. Nothing
+    // abandons a wait yet but tests.
+    class WAIT is
+        _abandon: (Ghul.Exception) -> void
+        _abandoned: int field
+
+        _recorded: LIST[WAIT]? static
+
+        init(abandon: (Ghul.Exception) -> void) is
+            _abandon = abandon
+        si
+
+        // Starts a wait that `abandon` undoes: it withdraws whatever the
+        // wait registered and fails the wait's future with the exception
+        // it is given. It is called at most once.
+        start(abandon: (Ghul.Exception) -> void) -> WAIT static is
+            let wait = WAIT(abandon)
+            record(wait)
+            return wait
+        si
+
+        // Abandons the wait with `reason`, the first time it is called.
+        abandon(reason: Ghul.Exception) is
+            if _claim() then
+                _abandon(reason)
+            fi
+        si
+
+        // What a wait on a .NET operation passes to it so that abandoning
+        // the wait cancels the operation. None can, yet.
+        @IF.dotnet()
+        token: System.Threading.CancellationToken => System.Threading.CancellationToken.none
+
+        // Tests only: from now on, keeps every wait started, in order, in
+        // `recorded_for_testing`.
+        record_for_testing() static is
+            _recorded = LIST[WAIT]()
+        si
+
+        // Tests only: the waits started since `record_for_testing`.
+        recorded_for_testing: LIST[WAIT] static => _recorded ?? LIST[WAIT]()
+
+        // Keeps `wait` where tests asked for every wait started.
+        record(wait: WAIT) static is
+            if let recorded = _recorded then
+                recorded.add(wait)
+            fi
+        si
+
+        @IF.dotnet()
+        _claim() -> bool => System.Threading.Interlocked.compare_exchange(_abandoned ref, 1, 0) == 0
+
+        @IF.llvm()
+        _claim() -> bool => ATOMICS.compare_exchange(_abandoned ref, 0, 1)
+
+        @IF.wasm()
+        _claim() -> bool is
+            if _abandoned != 0 then
+                return false
+            fi
+
+            _abandoned = 1
+            return true
+        si
+    si
+
+    // A leaf wait whose future the leaf completes with a value. Abandoning
+    // it fails the future, and only then undoes what the wait registered,
+    // so a wait that has completed is never undone, and one that has been
+    // abandoned is never completed: `complete` answers false, and whatever
+    // the leaf was handing over goes to someone else.
+    class WAIT[T]: WAIT is
+        _completer: Completer[T]
+
+        init(completer: Completer[T], abandon: (Ghul.Exception) -> void) is
+            super.init(abandon)
+            _completer = completer
+        si
+
+        // Starts a wait whose future the leaf completes, where `undo`
+        // withdraws whatever it registered if the wait is abandoned.
+        start(undo: () -> void) -> WAIT[T] static is
+            let completer = _new_completer()
+
+            let wait = WAIT[T](completer, (reason: Ghul.Exception) is
+                if completer.try_set_exception(reason) then
+                    undo()
+                fi
+            si)
+
+            WAIT.record(wait)
+
+            return wait
+        si
+
+        // The future the wait completes.
+        future: Future[T] => _completer.task
+
+        // Completes the wait with `value`, answering false where it was
+        // abandoned and the value was not taken.
+        complete(value: T) -> bool => _completer.try_set_result(value)
+
+        // A completer whose future resumes what awaits it through the
+        // awaiting thread's own loop, never inside whoever completes it.
+        @IF.dotnet()
+        _new_completer() -> Completer[T] static =>
+            Completer[T](System.Threading.Tasks.TaskCreationOptions.RUN_CONTINUATIONS_ASYNCHRONOUSLY)
+
+        @IF.source_core()
+        _new_completer() -> Completer[T] static => Completer[T]()
+    si
+si

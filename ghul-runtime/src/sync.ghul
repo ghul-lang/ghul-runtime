@@ -1,7 +1,6 @@
 namespace Concurrency is
     use Collections.QUEUE
     use Concurrency.Future
-    use Concurrency.Completer
 
     // The primitives asynchronous code and threads share. Each has an
     // awaitable form, which every target has, and a blocking form, which
@@ -15,12 +14,12 @@ namespace Concurrency is
         _guard: _GUARD
         _held: bool
         _owner: object?
-        _waiters: QUEUE[Completer[bool]]
+        _waiters: QUEUE[Ghul.Internal.WAIT[bool]]
 
         /// A mutex nobody holds.
         init() is
             _guard = _GUARD()
-            _waiters = QUEUE[Completer[bool]]()
+            _waiters = QUEUE[Ghul.Internal.WAIT[bool]]()
         si
 
         /// A future that completes once the caller holds the mutex.
@@ -33,29 +32,35 @@ namespace Concurrency is
                 return Future.completed_task
             fi
 
-            let waiter = _new_completer[bool]()
+            // Abandoned, the waiter stays queued, and `release` passes it by.
+            let waiter = Ghul.Internal.WAIT[bool].start(() is si)
             _waiters.enqueue(waiter)
             _guard.exit()
 
-            return waiter.task
+            return waiter.future
         si
 
         /// Releases the mutex, handing it to the longest waiting holder
         /// where there is one.
         release() is
-            _guard.enter()
+            do
+                _guard.enter()
 
-            if _waiters.count > 0 then
+                if _waiters.count == 0 then
+                    _held = false
+                    _owner = null
+                    _guard.exit()
+                    return
+                fi
+
                 let next = _waiters.dequeue()
                 _owner = null
                 _guard.exit()
-                next.set_result(true)
-                return
-            fi
 
-            _held = false
-            _owner = null
-            _guard.exit()
+                if next.complete(true) then
+                    return
+                fi
+            od
         si
 
         /// Takes the mutex where nobody holds it, and answers whether it
@@ -150,7 +155,7 @@ namespace Concurrency is
     class Semaphore is
         _guard: _GUARD
         _available: int
-        _waiters: QUEUE[Completer[bool]]
+        _waiters: QUEUE[Ghul.Internal.WAIT[bool]]
 
         /// A semaphore with `permits` permits.
         ///
@@ -158,7 +163,7 @@ namespace Concurrency is
         init(permits: int) is
             _guard = _GUARD()
             _available = permits
-            _waiters = QUEUE[Completer[bool]]()
+            _waiters = QUEUE[Ghul.Internal.WAIT[bool]]()
         si
 
         /// How many permits are free.
@@ -180,11 +185,12 @@ namespace Concurrency is
                 return Future.completed_task
             fi
 
-            let waiter = _new_completer[bool]()
+            // Abandoned, the waiter stays queued, and `release` passes it by.
+            let waiter = Ghul.Internal.WAIT[bool].start(() is si)
             _waiters.enqueue(waiter)
             _guard.exit()
 
-            return waiter.task
+            return waiter.future
         si
 
         /// Takes a permit where one is free, and answers whether it did.
@@ -204,17 +210,22 @@ namespace Concurrency is
         /// Returns a permit, handing it to the longest waiting holder where
         /// there is one.
         release() is
-            _guard.enter()
+            do
+                _guard.enter()
 
-            if _waiters.count > 0 then
+                if _waiters.count == 0 then
+                    _available = _available + 1
+                    _guard.exit()
+                    return
+                fi
+
                 let next = _waiters.dequeue()
                 _guard.exit()
-                next.set_result(true)
-                return
-            fi
 
-            _available = _available + 1
-            _guard.exit()
+                if next.complete(true) then
+                    return
+                fi
+            od
         si
 
         /// Waits until a permit is free, and takes it.
@@ -230,13 +241,13 @@ namespace Concurrency is
     class Channel[T] is
         _guard: _GUARD
         _values: QUEUE[T]
-        _waiters: QUEUE[Completer[T]]
+        _waiters: QUEUE[Ghul.Internal.WAIT[T]]
 
         /// An empty channel.
         init() is
             _guard = _GUARD()
             _values = QUEUE[T]()
-            _waiters = QUEUE[Completer[T]]()
+            _waiters = QUEUE[Ghul.Internal.WAIT[T]]()
         si
 
         /// Sends `value`, handing it to the longest waiting receiver where
@@ -244,17 +255,22 @@ namespace Concurrency is
         ///
         /// - value: what to send
         send(value: T) is
-            _guard.enter()
+            do
+                _guard.enter()
 
-            if _waiters.count > 0 then
+                if _waiters.count == 0 then
+                    _values.enqueue(value)
+                    _guard.exit()
+                    return
+                fi
+
                 let waiter = _waiters.dequeue()
                 _guard.exit()
-                waiter.set_result(value)
-                return
-            fi
 
-            _values.enqueue(value)
-            _guard.exit()
+                if waiter.complete(value) then
+                    return
+                fi
+            od
         si
 
         /// A future for the next value sent.
@@ -267,11 +283,12 @@ namespace Concurrency is
                 return Future.from_result(value)
             fi
 
-            let waiter = _new_completer[T]()
+            // Abandoned, the waiter stays queued, and `send` passes it by.
+            let waiter = Ghul.Internal.WAIT[T].start(() is si)
             _waiters.enqueue(waiter)
             _guard.exit()
 
-            return waiter.task
+            return waiter.future
         si
 
         /// Waits for the next value sent, and answers it.
@@ -282,15 +299,6 @@ namespace Concurrency is
             return next.get_awaiter().get_result()
         si
     si
-
-    // A completer whose future resumes what awaits it through the awaiting
-    // thread's own loop, never inside whoever completes it.
-    @IF.dotnet()
-    _new_completer[T]() -> Completer[T] =>
-        Completer[T](System.Threading.Tasks.TaskCreationOptions.RUN_CONTINUATIONS_ASYNCHRONOUSLY)
-
-    @IF.source_core()
-    _new_completer[T]() -> Completer[T] => Completer[T]()
 
     @IF.dotnet()
     _block_until(future: Future) is

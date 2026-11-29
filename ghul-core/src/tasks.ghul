@@ -829,6 +829,23 @@ namespace Concurrency is
             _here._timers.add((Time.monotonic_ms() + cast long(milliseconds), state))
         si
 
+        /// Takes `state` off the calling thread's clock, answering whether
+        /// it was waiting there.
+        ///
+        /// - state: what `after` was to complete
+        cancel_delay(state: TASK_STATE) -> bool static is
+            let timers = _here._timers
+
+            for i in 0..timers.count do
+                if timers[i].state == state then
+                    timers.remove_at(i)
+                    return true
+                fi
+            od
+
+            return false
+        si
+
         /// The calling thread's inbox, made the first time, counting one
         /// more piece of work another thread will hand it through
         /// `deliver`.

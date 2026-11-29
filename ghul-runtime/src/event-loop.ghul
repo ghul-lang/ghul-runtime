@@ -49,7 +49,28 @@ namespace Concurrency is
     /// A future that completes once `milliseconds` have passed.
     ///
     /// - milliseconds: how long to wait
-    sleep(milliseconds: int) -> Future => Future.delay(milliseconds)
+    @IF.dotnet()
+    sleep(milliseconds: int) -> Future =>
+        // Abandoned, a delay stops through its token.
+        Future.delay(milliseconds, Ghul.Internal.WAIT.start(_ is si).token)
+
+    /// A future that completes once `milliseconds` have passed.
+    ///
+    /// - milliseconds: how long to wait
+    @IF.source_core()
+    sleep(milliseconds: int) -> Future is
+        let delay = Future.delay(milliseconds)
+
+        // Abandoned on the thread that slept, the delay leaves its clock,
+        // so the thread no longer waits for it.
+        Ghul.Internal.WAIT.start((reason: Ghul.Exception) is
+            if SCHEDULER.cancel_delay(delay.state) then
+                delay.state.try_fail(reason)
+            fi
+        si)
+
+        return delay
+    si
 
     /// A future that completes once the thread's event loop has run the
     /// other work already queued on it.
