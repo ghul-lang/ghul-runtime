@@ -1,0 +1,83 @@
+// Every leaf wait starts through Ghul.Internal.WAIT, and abandoning one
+// never loses what its leaf was handing over: a mutex or a permit goes to
+// the next waiter or back to the pool, a value to the next receiver or the
+// channel. An abandoned sleep leaves the clock, so nothing waits for it.
+use IO.Std.write_line
+use Concurrency.Mutex
+use Concurrency.Semaphore
+use Concurrency.Channel
+use Concurrency.Future
+use Ghul.Internal.WAIT
+
+// On the source targets a faulted future's exception is what it was failed
+// with, not an AggregateException around it as .NET's is.
+failed_with(future: Future, reason: Ghul.Exception) -> bool =>
+    future.is_faulted /\ future.exception == reason
+
+let reason = Ghul.InvalidOperationException("abandoned")
+
+let mutex = Mutex()
+mutex.acquire()
+WAIT.record_for_testing()
+let abandoned_lock = mutex.acquire()
+let next_lock = mutex.acquire()
+WAIT.recorded_for_testing[0].abandon(reason)
+mutex.release()
+write_line("mutex: abandoned failed {failed_with(abandoned_lock, reason)}, next holds {next_lock.is_completed_successfully}")
+mutex.release()
+write_line("mutex: free after {mutex.try_lock()}")
+
+let lonely = Mutex()
+lonely.acquire()
+WAIT.record_for_testing()
+lonely.acquire()
+WAIT.recorded_for_testing[0].abandon(reason)
+lonely.release()
+write_line("mutex with only an abandoned waiter: free {lonely.try_lock()}")
+
+let semaphore = Semaphore(1)
+semaphore.acquire()
+WAIT.record_for_testing()
+let abandoned_permit = semaphore.acquire()
+WAIT.recorded_for_testing[0].abandon(reason)
+semaphore.release()
+write_line("semaphore: abandoned failed {failed_with(abandoned_permit, reason)}, available {semaphore.available}")
+
+let channel = Channel[int]()
+WAIT.record_for_testing()
+let abandoned_value = channel.receive()
+let next_value = channel.receive()
+WAIT.recorded_for_testing[0].abandon(reason)
+channel.send(5)
+write_line("channel: abandoned failed {failed_with(abandoned_value, reason)}, next got {next_value.result}")
+
+let kept = Channel[int]()
+WAIT.record_for_testing()
+kept.receive()
+WAIT.recorded_for_testing[0].abandon(reason)
+kept.send(7)
+write_line("channel with only an abandoned receiver: kept {kept.receive().result}")
+
+let late = Channel[int]()
+WAIT.record_for_testing()
+let received = late.receive()
+late.send(3)
+WAIT.recorded_for_testing[0].abandon(reason)
+write_line("abandoned after completing: still {received.result}")
+
+let twice = Channel[int]()
+WAIT.record_for_testing()
+let twice_abandoned = twice.receive()
+WAIT.recorded_for_testing[0].abandon(reason)
+WAIT.recorded_for_testing[0].abandon(Ghul.InvalidOperationException("second"))
+write_line("abandoned twice: first reason {failed_with(twice_abandoned, reason)}")
+
+WAIT.record_for_testing()
+let long_sleep = Concurrency.sleep(60000)
+WAIT.recorded_for_testing[0].abandon(reason)
+let started = Time.monotonic_ms()
+try
+    long_sleep.wait()
+catch _: Ghul.AggregateException
+yrt
+write_line("sleep: abandoned failed {failed_with(long_sleep, reason)}, waited under a second {Time.monotonic_ms() - started < 1000L}")

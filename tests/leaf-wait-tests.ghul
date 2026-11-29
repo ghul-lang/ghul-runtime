@@ -1,0 +1,145 @@
+namespace Tests is
+    use Ghul
+    use Collections.LIST
+
+    use Concurrency.Future
+    use Concurrency.Mutex
+    use Concurrency.Semaphore
+    use Concurrency.Channel
+
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    // Every leaf wait starts through Ghul.Internal.WAIT, and abandoning one
+    // must never lose what its leaf was handing over. Ghul.Internal is not
+    // reachable by name from source, so these reach WAIT through
+    // reflection.
+    @TestClass()
+    class LeafWaitShould is
+        init() is si
+
+        @Test()
+        mutex_release_passes_an_abandoned_waiter_by() is
+            let mutex = Mutex()
+            mutex.acquire()
+
+            let waits = _record()
+            let abandoned = mutex.acquire()
+            let next = mutex.acquire()
+            let reason = InvalidOperationException("abandoned")
+
+            _abandon(waits[0], reason)
+            mutex.release()
+
+            is_true(_failed_with(abandoned, reason))
+            is_true(next.is_completed_successfully)
+
+            mutex.release()
+
+            is_true(mutex.try_lock())
+        si
+
+        @Test()
+        mutex_release_with_only_an_abandoned_waiter_frees_the_mutex() is
+            let mutex = Mutex()
+            mutex.acquire()
+
+            let waits = _record()
+            mutex.acquire()
+
+            _abandon(waits[0], InvalidOperationException("abandoned"))
+            mutex.release()
+
+            is_true(mutex.try_lock())
+        si
+
+        @Test()
+        semaphore_release_returns_the_permit_an_abandoned_waiter_did_not_take() is
+            let semaphore = Semaphore(1)
+            semaphore.acquire()
+
+            let waits = _record()
+            let abandoned = semaphore.acquire()
+            let reason = InvalidOperationException("abandoned")
+
+            _abandon(waits[0], reason)
+            semaphore.release()
+
+            is_true(_failed_with(abandoned, reason))
+            are_equal(1, semaphore.available)
+        si
+
+        @Test()
+        channel_send_passes_an_abandoned_receiver_by() is
+            let channel = Channel[int]()
+
+            let waits = _record()
+            let abandoned = channel.receive()
+            let next = channel.receive()
+            let reason = InvalidOperationException("abandoned")
+
+            _abandon(waits[0], reason)
+            channel.send(5)
+
+            is_true(_failed_with(abandoned, reason))
+            are_equal(5, next.result)
+        si
+
+        @Test()
+        channel_send_keeps_a_value_no_receiver_took() is
+            let channel = Channel[int]()
+
+            let waits = _record()
+            channel.receive()
+
+            _abandon(waits[0], InvalidOperationException("abandoned"))
+            channel.send(7)
+
+            are_equal(7, channel.receive().result)
+        si
+
+        @Test()
+        abandon_after_completion_changes_nothing() is
+            let channel = Channel[int]()
+
+            let waits = _record()
+            let received = channel.receive()
+
+            channel.send(3)
+            _abandon(waits[0], InvalidOperationException("too late"))
+
+            are_equal(3, received.result)
+        si
+
+        @Test()
+        abandon_twice_fails_with_the_first_reason() is
+            let channel = Channel[int]()
+
+            let waits = _record()
+            let abandoned = channel.receive()
+            let first = InvalidOperationException("first")
+
+            _abandon(waits[0], first)
+            _abandon(waits[0], InvalidOperationException("second"))
+
+            is_true(_failed_with(abandoned, first))
+        si
+
+        // Starts recording every wait started, and answers the waits
+        // recorded so far, which the test reads after starting its own.
+        _record() -> DotNet.NonGeneric.Collections.IList is
+            _wait_type.get_method("record_for_testing")!.invoke(null, null)
+            return cast DotNet.NonGeneric.Collections.IList(_wait_type.get_property("recorded_for_testing")!.get_value(null))
+        si
+
+        _abandon(wait: object?, reason: Exception) is
+            _wait_type.get_method("abandon")!.invoke(wait, [cast object(reason)])
+        si
+
+        _failed_with(future: Future, reason: Exception) -> bool =>
+            future.is_faulted /\ future.exception?.inner_exception == reason
+
+        _wait_type: Type => (typeof Mutex).assembly.get_type("Ghul.Internal.WAIT")!
+    si
+si
