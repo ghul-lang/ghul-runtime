@@ -1,0 +1,8 @@
+use default
+use Net
+
+// The program ends with its last statement, while a detached lookup,
+// which runs on a thread of its own, may still be waiting for an answer.
+
+Concurrency.detach(resolve("no-such-host-{Ghul.Random().next(1000000)}.example.com"))
+write_line("end")

@@ -16,8 +16,11 @@ in use: true
 not found: Error.HOST_NOT_FOUND(host = no-such-host.invalid)
 second receive: a receive is already waiting on this connection
 first receive: 8
-after close: the connection is closed
-closed while accepting: Error.OTHER(message = Operation canceled)
+send after close: Error.CLOSED
+receive after close: Error.CLOSED
+closed while accepting: Error.CLOSED
+accept after close: Error.CLOSED
+closed while receiving: Error.CLOSED
 after a collection
 abandoned receive: failed with abandoned
 next receive: after the abandoned one

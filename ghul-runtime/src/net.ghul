@@ -85,8 +85,8 @@ namespace Net is
     si
 
     /// Why a network operation failed. Every failure a program is expected
-    /// to handle is one of these; a bug, such as using a closed
-    /// connection, throws instead.
+    /// to handle is one of these; a bug, such as starting a second
+    /// receive while one waits, throws instead.
     union Error: Ghul.Error is
         /// The name does not resolve to any address.
         HOST_NOT_FOUND(host: string)
@@ -112,6 +112,10 @@ namespace Net is
 
         /// This program cannot open network connections where it runs.
         UNSUPPORTED(message: string)
+
+        /// The program closed the listener or connection the operation
+        /// was waiting on, or had closed it before the operation started.
+        CLOSED
 
         /// Any other failure, in the system's words.
         OTHER(message: string)
@@ -414,6 +418,8 @@ namespace Ghul.Internal is
                 return Error.ADDRESS_IN_USE(endpoint)
             elif code == System.Net.Sockets.SocketError.ACCESS_DENIED then
                 return Error.PERMISSION_DENIED(endpoint)
+            elif code == System.Net.Sockets.SocketError.OPERATION_ABORTED then
+                return Error.CLOSED
             elif code == System.Net.Sockets.SocketError.CONNECTION_RESET \/ code == System.Net.Sockets.SocketError.CONNECTION_ABORTED \/ code == System.Net.Sockets.SocketError.NETWORK_RESET \/ code == System.Net.Sockets.SocketError.SHUTDOWN then
                 return Error.RESET
             fi

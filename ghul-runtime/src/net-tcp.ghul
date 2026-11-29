@@ -208,6 +208,8 @@ namespace Net.Tcp is
                 return Result.OK[Connection, Error](Connection.from(socket))
             catch e: System.Net.Sockets.SocketException
                 return Result.ERROR[Connection, Error](NET_HOST.failure(e, endpoint))
+            catch e: Ghul.ObjectDisposedException
+                return Result.ERROR[Connection, Error](Error.CLOSED)
             yrt
         si
 
@@ -253,7 +255,8 @@ namespace Net.Tcp is
     /// A connection to a peer: bytes to and from it, and the buffers they
     /// pass through. One `receive` and one send may be in flight at once;
     /// starting a second of either while the first is waiting throws
-    /// `Ghul.InvalidOperationException`, as does any use after `close`.
+    /// `Ghul.InvalidOperationException`. After `close`, every operation
+    /// answers `Error.CLOSED`, as does one that was waiting when it closed.
     class Connection: Ghul.Disposable is
         /// This end of the connection.
         local: Endpoint public
@@ -318,10 +321,22 @@ namespace Net.Tcp is
         /// answering how many arrived: 0 once the peer has finished
         /// sending.
         receive() -> Future[Result[int, Error]] is
+            if _closed then
+                return Result.ERROR[int, Error](Error.CLOSED)
+            fi
+
             _start(true)
 
             try
-                return await _receive()
+                let got = await _receive()
+
+                // A wait that close ended answers CLOSED, whatever the
+                // host reported.
+                if _closed /\ !got? then
+                    return Result.ERROR[int, Error](Error.CLOSED)
+                fi
+
+                return got
             finally
                 _receiving = false
             yrt
@@ -337,6 +352,8 @@ namespace Net.Tcp is
                 return Result.OK[int, Error](got)
             catch e: System.Net.Sockets.SocketException
                 return Result.ERROR[int, Error](NET_HOST.failure(e, remote))
+            catch e: Ghul.ObjectDisposedException
+                return Result.ERROR[int, Error](Error.CLOSED)
             yrt
         si
 
@@ -405,10 +422,20 @@ namespace Net.Tcp is
 
         /// Sends everything in `output` to the peer.
         flush() -> Future[Result[unit, Error]] is
+            if _closed then
+                return Result.ERROR[unit, Error](Error.CLOSED)
+            fi
+
             _start(false)
 
             try
-                return await _flush()
+                let flushed = await _flush()
+
+                if _closed /\ !flushed? then
+                    return Result.ERROR[unit, Error](Error.CLOSED)
+                fi
+
+                return flushed
             finally
                 _sending = false
             yrt
@@ -432,6 +459,8 @@ namespace Net.Tcp is
                 output.put(added)
 
                 return Result.ERROR[unit, Error](NET_HOST.failure(e, remote))
+            catch e: Ghul.ObjectDisposedException
+                return Result.ERROR[unit, Error](Error.CLOSED)
             yrt
 
             return Result.OK[unit, Error](unit())
@@ -550,10 +579,6 @@ namespace Net.Tcp is
         si
 
         _start(receiving: bool) is
-            if _closed then
-                throw Ghul.InvalidOperationException("the connection is closed")
-            fi
-
             if receiving then
                 if _receiving then
                     throw Ghul.InvalidOperationException("a receive is already waiting on this connection")

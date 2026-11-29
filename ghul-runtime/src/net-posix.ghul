@@ -153,6 +153,7 @@ namespace Ghul.Internal is
             when 98, 99 then Error.ADDRESS_IN_USE(endpoint)
             when 1, 13 then Error.PERMISSION_DENIED(endpoint)
             when 32, 102, 103, 104, 108 then Error.RESET
+            when 125 then Error.CLOSED
             else Error.OTHER(Ghul.Interop.error_text(code))
             esac
 
