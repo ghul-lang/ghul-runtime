@@ -313,6 +313,12 @@ namespace Net.Tcp is
                     sent = sent + await _socket.send_async(System.ReadOnlyMemory[ubyte](bytes, sent, bytes.count - sent), System.Net.Sockets.SocketFlags.NONE, wait.token)
                 od
             catch e: System.Net.Sockets.SocketException
+                // What was not sent goes back to the front of `output`,
+                // ahead of anything put there while the send waited.
+                let added = output.take(output.count)
+                output.put(bytes, sent, bytes.count - sent)
+                output.put(added)
+
                 return Result.ERROR[unit, Error](NET_HOST.failure(e, remote))
             yrt
 

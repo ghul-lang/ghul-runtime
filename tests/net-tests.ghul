@@ -403,6 +403,35 @@ namespace Tests is
         si
 
         @Test()
+        keep_what_a_failed_send_did_not_send() is
+            run(() is
+                let (server, client) = await _pair()
+                use client
+
+                // A peer that closes with data unread resets the
+                // connection, so sending on keeps failing.
+                await client.send_line("unread")!
+                await Concurrency.sleep(20)
+                server.close()
+                await Concurrency.sleep(20)
+
+                let block = Collections.LIST[ubyte](Ghul.Pipes.repeat(7ub, 65536)).to_array()
+                let failed: Net.Error? mut = null
+
+                for attempt in 0..100 do
+                    if let error: Result.ERROR[unit, Net.Error] = await client.send(block) then
+                        failed = error.error
+                        break
+                    fi
+                od
+
+                is_true(failed? /\ failed =~ Net.Error.RESET, "{failed}")
+                is_true(client.output.count > 0, "the unsent bytes were dropped")
+                is_true(client.output.count % 65536 == 0, "{client.output.count} bytes kept")
+            si)
+        si
+
+        @Test()
         refuse_a_second_receive_while_one_waits() is
             run(() is
                 let (server, client) = await _pair()
