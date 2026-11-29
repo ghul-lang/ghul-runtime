@@ -1,0 +1,673 @@
+@@IF.llvm()
+
+namespace Ghul.Internal is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use Ghul.Interop.read
+    use Ghul.Interop.elements
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Address = Net.Address
+    use Endpoint = Net.Endpoint
+    use Error = Net.Error
+
+    // The C library's sockets, and the numbers Linux gives their constants
+    // on every architecture the llvm target builds for.
+    class POSIX_NET is
+        AF_INET: int static => 2
+        AF_INET6: int static => 10
+        SOCK_STREAM: int static => 1
+        SOCK_NONBLOCK: int static => 0x800
+        SOCK_CLOEXEC: int static => 0x80000
+        SOL_SOCKET: int static => 1
+        SO_REUSEADDR: int static => 2
+        SO_ERROR: int static => 4
+        IPPROTO_TCP: int static => 6
+        TCP_NODELAY: int static => 1
+        IPPROTO_IPV6: int static => 41
+        IPV6_V6ONLY: int static => 26
+        MSG_NOSIGNAL: int static => 0x4000
+        SHUT_WR: int static => 1
+        POLLIN: short static => 1s
+        POLLOUT: short static => 4s
+        O_NONBLOCK: int static => 0x800
+        O_CLOEXEC: int static => 0x80000
+
+        EINTR: int static => 4
+        EAGAIN: int static => 11
+        EINPROGRESS: int static => 115
+        ECANCELED: int static => 125
+        EAFNOSUPPORT: int static => 97
+
+        @extern("libc", "socket", errno = -1)
+        socket(domain: int, kind: int, protocol: int) -> Result[int, int] static
+
+        @extern("libc", "bind", errno = -1)
+        bind(fd: int, address: ARRAY[ubyte], length: uint) -> Result[int, int] static
+
+        @extern("libc", "listen", errno = -1)
+        listen(fd: int, backlog: int) -> Result[int, int] static
+
+        @extern("libc", "connect", errno = -1)
+        connect(fd: int, address: ARRAY[ubyte], length: uint) -> Result[int, int] static
+
+        @extern("libc", "accept4", errno = -1)
+        accept(fd: int, address: word, length: word, flags: int) -> Result[int, int] static
+
+        @extern("libc", "recv", errno = -1)
+        recv(fd: int, bytes: word, count: word, flags: int) -> Result[word, int] static
+
+        @extern("libc", "send", errno = -1)
+        send(fd: int, bytes: word, count: word, flags: int) -> Result[word, int] static
+
+        @extern("libc", "shutdown", errno = -1)
+        shutdown(fd: int, how: int) -> Result[int, int] static
+
+        @extern("libc", "close")
+        close(fd: int) -> int static
+
+        @extern("libc", "getsockname", errno = -1)
+        getsockname(fd: int, address: ARRAY[ubyte], length: uint ref) -> Result[int, int] static
+
+        @extern("libc", "getpeername", errno = -1)
+        getpeername(fd: int, address: ARRAY[ubyte], length: uint ref) -> Result[int, int] static
+
+        @extern("libc", "getsockopt", errno = -1)
+        getsockopt(fd: int, level: int, name: int, value: int ref, length: uint ref) -> Result[int, int] static
+
+        @extern("libc", "setsockopt", errno = -1)
+        setsockopt(fd: int, level: int, name: int, value: int ref, length: uint) -> Result[int, int] static
+
+        @extern("libc", "poll", errno = -1)
+        poll(fds: word, count: ulong, timeout: int) -> Result[int, int] static
+
+        @extern("libc", "pipe2", errno = -1)
+        pipe(ends: PIPE_ENDS ref, flags: int) -> Result[int, int] static
+
+        @extern("libc", "read")
+        read(fd: int, bytes: ARRAY[ubyte], count: word) -> long static
+
+        @extern("libc", "write")
+        write(fd: int, bytes: ARRAY[ubyte], count: word) -> long static
+
+        @extern("libc", "getaddrinfo")
+        getaddrinfo(node: string, service: word, hints: ADDRINFO ref, result: word ref) -> int static
+
+        @extern("libc", "freeaddrinfo")
+        freeaddrinfo(list: word) static
+
+        @extern("libc", "gai_strerror", result = "copy")
+        gai_strerror(code: int) -> string? static
+
+        // Sets an int-valued socket option.
+        set_option(fd: int, level: int, name: int, value: int) -> Result[int, int] static is
+            let slot mut = value
+            return setsockopt(fd, level, name, slot ref, 4u)
+        si
+
+        // The C `sockaddr_in` or `sockaddr_in6` for `endpoint`.
+        socket_address(endpoint: Endpoint) -> ARRAY[ubyte] static is
+            let bytes = LIST[ubyte]()
+            let family = if endpoint.address.is_v6 then AF_INET6 else AF_INET fi
+
+            bytes.add(ubyte(family & 0xFF))
+            bytes.add(ubyte(family >> 8))
+            bytes.add(ubyte((endpoint.port >> 8) & 0xFF))
+            bytes.add(ubyte(endpoint.port & 0xFF))
+
+            if endpoint.address.is_v6 then
+                bytes.add_range([0ub, 0ub, 0ub, 0ub])
+                bytes.add_range(endpoint.address.bytes)
+                bytes.add_range([0ub, 0ub, 0ub, 0ub])
+            else
+                bytes.add_range(endpoint.address.bytes)
+                bytes.add_range([0ub, 0ub, 0ub, 0ub, 0ub, 0ub, 0ub, 0ub])
+            fi
+
+            return bytes.to_array()
+        si
+
+        // The endpoint a C socket address holds, a version 4 address mapped
+        // into version 6 answered as the version 4 one.
+        endpoint_of(bytes: ARRAY[ubyte]) -> Endpoint static is
+            let family = int(bytes[0]) | (int(bytes[1]) << 8)
+            let port = (int(bytes[2]) << 8) | int(bytes[3])
+
+            if family == AF_INET6 then
+                return Endpoint(NET_HOST.unmapped(LIST[ubyte](bytes |> Ghul.Pipes.skip(8) |> Ghul.Pipes.take(16)).to_array()), port)
+            fi
+
+            return Endpoint(Address(LIST[ubyte](bytes |> Ghul.Pipes.skip(4) |> Ghul.Pipes.take(4)).to_array()), port)
+        si
+
+        // A buffer large enough for any socket address.
+        address_buffer() -> ARRAY[ubyte] static => LIST[ubyte](Ghul.Pipes.repeat(0ub, 128)).to_array()
+
+        // The failure errno `code` reports at `endpoint` as a Net.Error.
+        failure(code: int, endpoint: Endpoint) -> Error static =>
+            case code
+            when 111 then Error.REFUSED(endpoint)
+            when 100, 101, 113 then Error.UNREACHABLE(endpoint)
+            when 110 then Error.TIMED_OUT(endpoint)
+            when 98, 99 then Error.ADDRESS_IN_USE(endpoint)
+            when 1, 13 then Error.PERMISSION_DENIED(endpoint)
+            when 32, 102, 103, 104, 108 then Error.RESET
+            else Error.OTHER(Ghul.Interop.error_text(code))
+            esac
+
+        // The addresses `host` names, looked up by the C library. Blocks
+        // the calling thread while it looks.
+        resolve(host: string) -> Result[ARRAY[Address], Error] static is
+            let hints mut = ADDRINFO()
+            hints.socket_type = SOCK_STREAM
+
+            let list mut = 0w
+            let code = getaddrinfo(host, 0w, hints ref, list ref)
+
+            if code != 0 then
+                // EAI_NONAME, EAI_AGAIN, EAI_NODATA: the name is unknown,
+                // or no server could say what it names.
+                if code == -2 \/ code == -3 \/ code == -5 then
+                    return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                fi
+
+                return Result.ERROR[ARRAY[Address], Error](Error.OTHER(gai_strerror(code) ?? "name lookup failed with code {code}"))
+            fi
+
+            let addresses = LIST[Address]()
+            let node mut = list
+
+            while node != 0w do
+                let info = read[ADDRINFO](node, 0)
+                let bytes = LIST[ubyte]()
+
+                for i in 0..int(info.address_length) do
+                    bytes.add(read[ubyte](info.address, i))
+                od
+
+                if info.family == AF_INET \/ info.family == AF_INET6 then
+                    let address = endpoint_of(bytes.to_array()).address
+
+                    if !(addresses |> Ghul.Pipes.any(a => a =~ address)) then
+                        addresses.add(address)
+                    fi
+                fi
+
+                node = info.next
+            od
+
+            freeaddrinfo(list)
+
+            if addresses.count == 0 then
+                return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+            fi
+
+            return Result.OK[ARRAY[Address], Error](addresses.to_array())
+        si
+    si
+
+    @layout("c")
+    struct ADDRINFO is
+        flags: int field public
+        family: int field public
+        socket_type: int field public
+        protocol: int field public
+        address_length: uint field public
+        address: word field public
+        canonical_name: word field public
+        next: word field public
+
+        init() is si
+    si
+
+    @layout("c")
+    struct POLLFD is
+        fd: int field public
+        events: short field public
+        revents: short field public
+
+        init(fd: int, events: short) is
+            self.fd = fd
+            self.events = events
+        si
+    si
+
+    @layout("c")
+    struct PIPE_ENDS is
+        read: int field public
+        write: int field public
+
+        init() is si
+    si
+
+    // One wait for a socket to become ready: what to wait for, and what
+    // hands the readiness to the thread that waits. `failure` is the errno
+    // the reactor failed with, set before `deliver` runs; 0 means ready.
+    class WATCH is
+        socket: SOCKET public
+        events: short public
+        deliver: () -> void public
+        failure: int public
+
+        init(socket: SOCKET, events: short, deliver: () -> void) is
+            self.socket = socket
+            self.events = events
+            self.deliver = deliver
+        si
+    si
+
+    // The one thread that waits for every socket of the process to become
+    // ready, and hands each readiness to the thread whose wait it is. It
+    // starts with the first wait, and is counted as a running thread only
+    // while it holds a wait, so a thread waiting on a socket waits for it,
+    // and an idle reactor neither keeps the program from ending nor hides
+    // a wait nothing can complete.
+    class REACTOR is
+        _lock: LOCK
+        _watches: LIST[WATCH]
+        _wake: PIPE_ENDS
+        _started: bool
+        _counted: bool
+        _injected_failure: int
+
+        _only: REACTOR static
+
+        init() is
+            _lock = LOCK()
+            _watches = LIST[WATCH]()
+            _wake = PIPE_ENDS()
+        si
+
+        init() static is
+            _only = REACTOR()
+        si
+
+        // A future that completes, on the calling thread, once `socket`
+        // is ready for `events`, once it is closed, or once poll reports
+        // it in error, hung up or not open. It answers 0 then, so the
+        // caller retries and finds out which; or the errno poll itself
+        // failed with, which fails every wait registered at the time.
+        ready(socket: SOCKET, events: short) -> Future[int] static is
+            let watch_box = LIST[WATCH]()
+            let wait = WAIT[int].start(() is
+                if watch_box.count > 0 /\ _only._withdraw(watch_box[0]) then
+                    watch_box[0].deliver()
+                fi
+            si)
+
+            let watch = WATCH(socket, events, Concurrency.SCHEDULER.route_here(() is wait.complete(watch_box[0].failure) si))
+            watch_box.add(watch)
+            _only._add(watch)
+
+            return wait.future
+        si
+
+        // Hands every wait on `socket` back to the thread that waits, so
+        // that each finds the socket closed.
+        cancel(socket: SOCKET) static is
+            let cancelled = LIST[WATCH]()
+
+            _only._lock.enter()
+
+            for watch in LIST[WATCH](_only._watches) do
+                if watch.socket == socket then
+                    _only._watches.remove(watch)
+                    cancelled.add(watch)
+                fi
+            od
+
+            _only._lock.exit()
+
+            if cancelled.count > 0 then
+                _only._poke()
+            fi
+
+            for watch in cancelled do
+                watch.deliver()
+            od
+        si
+
+        _add(watch: WATCH) is
+            _lock.enter()
+
+            if !_started then
+                _start()
+            fi
+
+            if !_counted then
+                _counted = true
+                LIVE_THREADS.started()
+            fi
+
+            _watches.add(watch)
+            _lock.exit()
+
+            _poke()
+        si
+
+        _withdraw(watch: WATCH) -> bool is
+            _lock.enter()
+            let removed = _watches.remove(watch)
+            _lock.exit()
+
+            if removed then
+                _poke()
+            fi
+
+            return removed
+        si
+
+        // Called with the lock held.
+        _start() is
+            POSIX_NET.pipe(_wake ref, POSIX_NET.O_NONBLOCK | POSIX_NET.O_CLOEXEC)!
+
+            if !_thread_start(() is _loop() si, 256L * 1024L)? then
+                throw Ghul.InvalidOperationException("the network thread could not be started")
+            fi
+
+            _started = true
+        si
+
+        _poll(fds: ARRAY[POLLFD]) -> Result[int, int] is
+            _lock.enter()
+            let injected = _injected_failure
+            _injected_failure = 0
+            _lock.exit()
+
+            if injected != 0 then
+                return Result.ERROR[int, int](injected)
+            fi
+
+            return POSIX_NET.poll(elements(fds), ulong(fds.count), -1)
+        si
+
+        // Fails every registered wait with `code`, and forgets them, so
+        // that later waits start afresh.
+        _fail_all(code: int) is
+            _lock.enter()
+            let failed = LIST[WATCH](_watches)
+            _watches.clear()
+
+            if _counted then
+                _counted = false
+                LIVE_THREADS.ended()
+            fi
+
+            _lock.exit()
+
+            for watch in failed do
+                watch.failure = code
+                watch.deliver()
+            od
+        si
+
+        // Tests only: the reactor's next poll fails with `code` instead of
+        // waiting.
+        fail_next_poll_for_testing(code: int) static is
+            _only._lock.enter()
+            _only._injected_failure = code
+            let started = _only._started
+            _only._lock.exit()
+
+            if started then
+                _only._poke()
+            fi
+        si
+
+        // Wakes the reactor so it waits for the watches as they now are.
+        _poke() is
+            POSIX_NET.write(_wake.write, [1ub], 1w)
+        si
+
+        _loop() is
+            let drain = LIST[ubyte](Ghul.Pipes.repeat(0ub, 64)).to_array()
+
+            do
+                _lock.enter()
+                let watching = LIST[WATCH](_watches)
+                _lock.exit()
+
+                let polled = LIST[POLLFD]()
+                polled.add(POLLFD(_wake.read, POSIX_NET.POLLIN))
+
+                for watch in watching do
+                    polled.add(POLLFD(watch.socket.fd, watch.events))
+                od
+
+                let fds = polled.to_array()
+                let polled_result = _poll(fds)
+
+                if let failed: Result.ERROR[int, int] = polled_result then
+                    // A poll interrupted, as when the collector stops every
+                    // thread, is just made again. Any other failure would
+                    // recur on every try, so it fails the waits instead.
+                    if failed.error != POSIX_NET.EINTR /\ failed.error != POSIX_NET.EAGAIN then
+                        _fail_all(failed.error)
+                    fi
+
+                    continue
+                fi
+
+                if fds[0].revents != 0s then
+                    while POSIX_NET.read(_wake.read, drain, 64w) > 0L do
+                    od
+                fi
+
+                let fired = LIST[WATCH]()
+
+                _lock.enter()
+
+                for i in 0..watching.count do
+                    if fds[i + 1].revents != 0s /\ _watches.remove(watching[i]) then
+                        fired.add(watching[i])
+                    fi
+                od
+
+                _lock.exit()
+
+                for watch in fired do
+                    watch.deliver()
+                od
+
+                _lock.enter()
+
+                if _watches.count == 0 /\ _counted then
+                    _counted = false
+                    LIVE_THREADS.ended()
+                fi
+
+                _lock.exit()
+            od
+        si
+
+        @intrinsic("host.thread_start")
+        _thread_start(action: () -> void, stack_size: long) -> object? static
+    si
+
+    // A non-blocking C socket. Each operation is tried at once, and where
+    // the socket is not ready, tried again once the reactor says it is.
+    // Operations answer an errno on failure.
+    class SOCKET is
+        fd: int public
+        _closed: bool
+
+        init(fd: int) is
+            self.fd = fd
+        si
+
+        // A socket for `endpoint`'s address family.
+        open(address: Address) -> Result[SOCKET, int] static is
+            let family = if address.is_v6 then POSIX_NET.AF_INET6 else POSIX_NET.AF_INET fi
+            let opened = POSIX_NET.socket(family, POSIX_NET.SOCK_STREAM | POSIX_NET.SOCK_NONBLOCK | POSIX_NET.SOCK_CLOEXEC, 0)
+
+            if let failed: Result.ERROR[int, int] = opened then
+                return Result.ERROR[SOCKET, int](failed.error)
+            fi
+
+            return Result.OK[SOCKET, int](SOCKET(opened!))
+        si
+
+        local: Endpoint => _name(true)
+
+        remote: Endpoint => _name(false)
+
+        _name(local: bool) -> Endpoint is
+            let bytes = POSIX_NET.address_buffer()
+            let length mut = uint(bytes.count)
+
+            let named = if local then POSIX_NET.getsockname(fd, bytes, length ref) else POSIX_NET.getpeername(fd, bytes, length ref) fi
+
+            if !named? then
+                return Endpoint(Address.ANY, 0)
+            fi
+
+            return POSIX_NET.endpoint_of(bytes)
+        si
+
+        connect(endpoint: Endpoint) -> Future[Result[int, int]] is
+            let address = POSIX_NET.socket_address(endpoint)
+            let started = POSIX_NET.connect(fd, address, uint(address.count))
+
+            if let failed: Result.ERROR[int, int] = started then
+                if failed.error != POSIX_NET.EINPROGRESS then
+                    return failed
+                fi
+
+                let failure = await REACTOR.ready(self, POSIX_NET.POLLOUT)
+
+                if failure != 0 then
+                    return Result.ERROR[int, int](failure)
+                fi
+
+                if _closed then
+                    return Result.ERROR[int, int](POSIX_NET.ECANCELED)
+                fi
+
+                let code mut = 0
+                let length mut = 4u
+                POSIX_NET.getsockopt(fd, POSIX_NET.SOL_SOCKET, POSIX_NET.SO_ERROR, code ref, length ref)!
+
+                if code != 0 then
+                    return Result.ERROR[int, int](code)
+                fi
+            fi
+
+            POSIX_NET.set_option(fd, POSIX_NET.IPPROTO_TCP, POSIX_NET.TCP_NODELAY, 1)
+
+            return Result.OK[int, int](0)
+        si
+
+        listen(endpoint: Endpoint, dual: bool) -> Result[int, int] is
+            POSIX_NET.set_option(fd, POSIX_NET.SOL_SOCKET, POSIX_NET.SO_REUSEADDR, 1)
+
+            if endpoint.address.is_v6 then
+                POSIX_NET.set_option(fd, POSIX_NET.IPPROTO_IPV6, POSIX_NET.IPV6_V6ONLY, if dual then 0 else 1 fi)
+            fi
+
+            let address = POSIX_NET.socket_address(endpoint)
+
+            if let failed: Result.ERROR[int, int] = POSIX_NET.bind(fd, address, uint(address.count)) then
+                return failed
+            fi
+
+            return POSIX_NET.listen(fd, 128)
+        si
+
+        accept() -> Future[Result[SOCKET, int]] is
+            do
+                if _closed then
+                    return Result.ERROR[SOCKET, int](POSIX_NET.ECANCELED)
+                fi
+
+                let accepted = POSIX_NET.accept(fd, 0w, 0w, POSIX_NET.SOCK_NONBLOCK | POSIX_NET.SOCK_CLOEXEC)
+
+                if let failed: Result.ERROR[int, int] = accepted then
+                    if failed.error == POSIX_NET.EAGAIN \/ failed.error == POSIX_NET.EINTR then
+                        let failure = await REACTOR.ready(self, POSIX_NET.POLLIN)
+
+                        if failure != 0 then
+                            return Result.ERROR[SOCKET, int](failure)
+                        fi
+                    else
+                        return Result.ERROR[SOCKET, int](failed.error)
+                    fi
+                else
+                    let socket = SOCKET(accepted!)
+                    POSIX_NET.set_option(socket.fd, POSIX_NET.IPPROTO_TCP, POSIX_NET.TCP_NODELAY, 1)
+
+                    return Result.OK[SOCKET, int](socket)
+                fi
+            od
+        si
+
+        // Reads into `buffer`, answering how many bytes arrived: 0 once the
+        // peer has finished sending.
+        receive(buffer: ARRAY[ubyte]) -> Future[Result[int, int]] is
+            do
+                if _closed then
+                    return Result.ERROR[int, int](POSIX_NET.ECANCELED)
+                fi
+
+                let got = POSIX_NET.recv(fd, elements(buffer), word(buffer.count), 0)
+
+                if let failed: Result.ERROR[word, int] = got then
+                    if failed.error == POSIX_NET.EAGAIN \/ failed.error == POSIX_NET.EINTR then
+                        let failure = await REACTOR.ready(self, POSIX_NET.POLLIN)
+
+                        if failure != 0 then
+                            return Result.ERROR[int, int](failure)
+                        fi
+                    else
+                        return Result.ERROR[int, int](failed.error)
+                    fi
+                else
+                    return Result.OK[int, int](int(got!))
+                fi
+            od
+        si
+
+        // Sends `count` of `bytes` from `index`, answering how many were
+        // sent before a failure, if one stopped it, and the failure.
+        send(bytes: ARRAY[ubyte], index: int, count: int) -> Future[(sent: int, failure: int)] is
+            let sent mut = 0
+
+            while sent < count do
+                if _closed then
+                    return (sent, POSIX_NET.ECANCELED)
+                fi
+
+                let result = POSIX_NET.send(fd, elements(bytes) + word(index + sent), word(count - sent), POSIX_NET.MSG_NOSIGNAL)
+
+                if let failed: Result.ERROR[word, int] = result then
+                    if failed.error == POSIX_NET.EAGAIN \/ failed.error == POSIX_NET.EINTR then
+                        let failure = await REACTOR.ready(self, POSIX_NET.POLLOUT)
+
+                        if failure != 0 then
+                            return (sent, failure)
+                        fi
+                    else
+                        return (sent, failed.error)
+                    fi
+                else
+                    sent = sent + int(result!)
+                fi
+            od
+
+            return (sent, 0)
+        si
+
+        shutdown_sending() -> Result[int, int] => POSIX_NET.shutdown(fd, POSIX_NET.SHUT_WR)
+
+        // Closes the socket, handing each wait on it back to find it closed.
+        close() is
+            if _closed then
+                return
+            fi
+
+            _closed = true
+            REACTOR.cancel(self)
+            POSIX_NET.close(fd)
+        si
+    si
+si

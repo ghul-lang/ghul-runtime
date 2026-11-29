@@ -1,0 +1,28 @@
+each way: hello
+each way: héllo back
+ends: true true 127.0.0.1
+pieces: hello / world é
+split character: é
+exact bytes: 3 3 then 2
+end: last line, with no break
+end: (null) false 0
+end: still open this way
+by name
+every interface: connected over version 4, seen from 127.0.0.1
+every interface: version 6 answered or absent: true
+two peers: echo one, echo two
+refused: true
+in use: true
+not found: Error.HOST_NOT_FOUND(host = no-such-host.invalid)
+second receive: a receive is already waiting on this connection
+first receive: 8
+after close: the connection is closed
+closed while accepting: Error.OTHER(message = Operation canceled)
+after a collection
+abandoned receive: failed with abandoned
+next receive: after the abandoned one
+failed poll: Error.OTHER(message = Invalid argument)
+after failed poll: after the failed poll
+closed underneath: errno 9
+peer of the closed descriptor: received 0 bytes
+done

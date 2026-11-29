@@ -1,0 +1,8 @@
+{
+    "name": "net-loopback",
+    "targets": ["llvm"],
+    "sources": ["*.ghul"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../../.." }
+    }
+}

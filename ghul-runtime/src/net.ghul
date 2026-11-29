@@ -346,7 +346,12 @@ namespace Ghul.Internal is
             yrt
         si
 
-        @IF.source_core()
+        // getaddrinfo blocks, so it runs on a thread of its own.
+        @IF.llvm()
+        resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static =>
+            Concurrency.start(() => Future.from_result[Result[ARRAY[Address], Error]](POSIX_NET.resolve(host)))
+
+        @IF.wasm()
         resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static =>
             Future.from_result[Result[ARRAY[Address], Error]](Result.ERROR[ARRAY[Address], Error](unsupported()))
 
@@ -356,8 +361,11 @@ namespace Ghul.Internal is
         // A .NET address as ours, a version 4 address mapped into version 6
         // answered as the version 4 one.
         @IF.dotnet()
-        from_dotnet(address: System.Net.IPAddress) -> Address static is
-            let bytes = address.get_address_bytes()
+        from_dotnet(address: System.Net.IPAddress) -> Address static => unmapped(address.get_address_bytes())
+
+        // The address `bytes` hold, a version 4 address mapped into version
+        // 6 answered as the version 4 one.
+        unmapped(bytes: ARRAY[ubyte]) -> Address static is
             let mapped = bytes.count == 16 /\ (bytes |> take(10) |> all(b => b == 0ub)) /\ bytes[10] == 0xFF`ub /\ bytes[11] == 0xFF`ub
 
             if mapped then
