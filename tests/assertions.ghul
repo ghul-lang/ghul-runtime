@@ -29,6 +29,10 @@ namespace Tests is
         MSTEST.is_true(condition, "", "")
     si
 
+    is_true(condition: bool, message: string) is
+        MSTEST.is_true(condition, message, "")
+    si
+
     is_false(condition: bool) is
         MSTEST.is_false(condition, "", "")
     si

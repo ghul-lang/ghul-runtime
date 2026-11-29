@@ -1,0 +1,422 @@
+namespace Net.Tcp is
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Address = Net.Address
+    use Endpoint = Net.Endpoint
+    use Error = Net.Error
+    use NET_HOST = Ghul.Internal.NET_HOST
+
+    /// A connection to `port` on `host`, trying each address `host`
+    /// resolves to in turn. Where none answers, the error is the last
+    /// address's.
+    ///
+    /// - host: a name such as `localhost`, or an address such as `127.0.0.1`
+    /// - port: the port to connect to
+    connect(host: string, port: int) -> Future[Result[Connection, Error]] is
+        let resolved = await Net.resolve(host)
+
+        if let failed: Result.ERROR[ARRAY[Address], Error] = resolved then
+            return Result.ERROR[Connection, Error](failed.error)
+        fi
+
+        let last: Error mut = Error.HOST_NOT_FOUND(host)
+
+        for address in resolved! do
+            let attempt = await connect(Endpoint(address, port))
+
+            if let failed: Result.ERROR[Connection, Error] = attempt then
+                last = failed.error
+            else
+                return attempt
+            fi
+        od
+
+        return Result.ERROR[Connection, Error](last)
+    si
+
+    /// A connection to `endpoint`.
+    ///
+    /// - endpoint: where to connect
+    @IF.dotnet()
+    connect(endpoint: Endpoint) -> Future[Result[Connection, Error]] is
+        let socket = NET_HOST.socket_for(endpoint.address)
+        let wait = Ghul.Internal.WAIT.start(_ is si)
+
+        try
+            await socket.connect_async(NET_HOST.to_dotnet(endpoint), wait.token)
+        catch e: System.Net.Sockets.SocketException
+            socket.dispose()
+            return Result.ERROR[Connection, Error](NET_HOST.failure(e, endpoint))
+        yrt
+
+        return Result.OK[Connection, Error](Connection.from(socket))
+    si
+
+    /// A connection to `endpoint`.
+    ///
+    /// - endpoint: where to connect
+    @IF.source_core()
+    connect(endpoint: Endpoint) -> Future[Result[Connection, Error]] =>
+        Future.from_result[Result[Connection, Error]](Result.ERROR[Connection, Error](NET_HOST.unsupported()))
+
+    /// A listener on `port` on every interface, version 4 and version 6
+    /// where the system has version 6.
+    ///
+    /// - port: the port to listen on; 0 lets the system choose one
+    @IF.dotnet()
+    listen(port: int) -> Future[Result[Listener, Error]] =>
+        Future.from_result[Result[Listener, Error]](
+            if System.Net.Sockets.Socket.ossupports_i_pv6 then
+                _listen(Endpoint(Address.ANY_V6, port), true)
+            else
+                _listen(Endpoint(Address.ANY, port), false)
+            fi)
+
+    /// A listener on `port` on every interface, version 4 and version 6
+    /// where the system has version 6.
+    ///
+    /// - port: the port to listen on; 0 lets the system choose one
+    @IF.source_core()
+    listen(port: int) -> Future[Result[Listener, Error]] => listen(Endpoint(Address.ANY, port))
+
+    /// A listener at `endpoint`.
+    ///
+    /// - endpoint: the address and port to listen at; port 0 lets the system choose one
+    @IF.dotnet()
+    listen(endpoint: Endpoint) -> Future[Result[Listener, Error]] =>
+        Future.from_result[Result[Listener, Error]](_listen(endpoint, false))
+
+    /// A listener at `endpoint`.
+    ///
+    /// - endpoint: the address and port to listen at; port 0 lets the system choose one
+    @IF.source_core()
+    listen(endpoint: Endpoint) -> Future[Result[Listener, Error]] =>
+        Future.from_result[Result[Listener, Error]](Result.ERROR[Listener, Error](NET_HOST.unsupported()))
+
+    @IF.dotnet()
+    _listen(endpoint: Endpoint, dual: bool) -> Result[Listener, Error] is
+        let socket = NET_HOST.socket_for(endpoint.address)
+
+        try
+            if dual then
+                socket.dual_mode = true
+            fi
+
+            socket.bind(NET_HOST.to_dotnet(endpoint))
+            socket.listen(128)
+        catch e: System.Net.Sockets.SocketException
+            socket.dispose()
+            return Result.ERROR[Listener, Error](NET_HOST.failure(e, endpoint))
+        yrt
+
+        return Result.OK[Listener, Error](Listener(socket))
+    si
+
+    /// A listener: what accepts the connections peers make to one endpoint.
+    class Listener: Ghul.Disposable is
+        /// Where the listener listens, with the port the system chose
+        /// where the port asked for was 0.
+        endpoint: Endpoint public
+
+        @IF.dotnet()
+        _socket: System.Net.Sockets.Socket
+
+        @IF.dotnet()
+        init(socket: System.Net.Sockets.Socket) is
+            _socket = socket
+            endpoint = NET_HOST.from_dotnet(socket.local_end_point)
+        si
+
+        /// The next connection a peer makes.
+        @IF.dotnet()
+        accept() -> Future[Result[Connection, Error]] is
+            let wait = Ghul.Internal.WAIT.start(_ is si)
+
+            try
+                let socket = await _socket.accept_async(wait.token)
+                return Result.OK[Connection, Error](Connection.from(socket))
+            catch e: System.Net.Sockets.SocketException
+                return Result.ERROR[Connection, Error](NET_HOST.failure(e, endpoint))
+            yrt
+        si
+
+        /// The next connection a peer makes.
+        @IF.source_core()
+        accept() -> Future[Result[Connection, Error]] =>
+            Future.from_result[Result[Connection, Error]](Result.ERROR[Connection, Error](NET_HOST.unsupported()))
+
+        /// Stops listening. Connections already accepted stay open.
+        @IF.dotnet()
+        close() is
+            _socket.dispose()
+        si
+
+        /// Stops listening. Connections already accepted stay open.
+        @IF.source_core()
+        close() is si
+
+        /// Stops listening, as `close` does.
+        dispose() is
+            close()
+        si
+    si
+
+    /// A connection to a peer: bytes to and from it, and the buffers they
+    /// pass through. One `receive` and one send may be in flight at once;
+    /// starting a second of either while the first is waiting throws
+    /// `Ghul.InvalidOperationException`, as does any use after `close`.
+    class Connection: Ghul.Disposable is
+        /// This end of the connection.
+        local: Endpoint public
+
+        /// The peer's end of the connection.
+        remote: Endpoint public
+
+        /// What has arrived from the peer and not been taken.
+        input: IO.Bytes public
+
+        /// What is to be sent to the peer and has not been sent yet.
+        output: IO.Bytes public
+
+        _receiving: bool
+        _sending: bool
+        _closed: bool
+
+        @IF.dotnet()
+        _socket: System.Net.Sockets.Socket
+
+        @IF.dotnet()
+        _buffer: ARRAY[ubyte]
+
+        @IF.dotnet()
+        init(socket: System.Net.Sockets.Socket) is
+            _socket = socket
+            _buffer = Collections.LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
+            local = NET_HOST.from_dotnet(socket.local_end_point)
+            remote = NET_HOST.from_dotnet(socket.remote_end_point)
+            input = IO.Bytes()
+            output = IO.Bytes()
+        si
+
+        /// The .NET socket the connection reads and writes. Reading or
+        /// writing it directly passes `input` and `output` by.
+        @IF.dotnet()
+        socket: System.Net.Sockets.Socket => _socket
+
+        /// A connection over `socket`, which must already be connected.
+        ///
+        /// - socket: a connected .NET socket
+        @IF.dotnet()
+        from(socket: System.Net.Sockets.Socket) -> Connection static is
+            socket.no_delay = true
+            return Connection(socket)
+        si
+
+        /// Waits for bytes from the peer and adds them to `input`,
+        /// answering how many arrived: 0 once the peer has finished
+        /// sending.
+        receive() -> Future[Result[int, Error]] is
+            _start(true)
+
+            try
+                return await _receive()
+            finally
+                _receiving = false
+            yrt
+        si
+
+        @IF.dotnet()
+        _receive() -> Future[Result[int, Error]] is
+            let wait = Ghul.Internal.WAIT.start(_ is si)
+
+            try
+                let got = await _socket.receive_async(System.Memory[ubyte](_buffer, 0, _buffer.count), System.Net.Sockets.SocketFlags.NONE, wait.token)
+                input.put(_buffer, 0, got)
+                return Result.OK[int, Error](got)
+            catch e: System.Net.Sockets.SocketException
+                return Result.ERROR[int, Error](NET_HOST.failure(e, remote))
+            yrt
+        si
+
+        @IF.source_core()
+        _receive() -> Future[Result[int, Error]] =>
+            Future.from_result[Result[int, Error]](Result.ERROR[int, Error](NET_HOST.unsupported()))
+
+        /// The next line from the peer, decoded as UTF-8, without its line
+        /// feed or carriage return and line feed. Once the peer has
+        /// finished sending, answers what is left as a last line, and then
+        /// null.
+        receive_line() -> Future[Result[string?, Error]] is
+            do
+                if let line = input.take_line() then
+                    return Result.OK[string?, Error](line)
+                fi
+
+                let got = await receive()
+
+                if let failed: Result.ERROR[int, Error] = got then
+                    return Result.ERROR[string?, Error](failed.error)
+                fi
+
+                if got! == 0 then
+                    return Result.OK[string?, Error](input.take_rest())
+                fi
+            od
+        si
+
+        /// The next `count` bytes from the peer, or null where the peer
+        /// finishes sending before that many arrive. Throws
+        /// `Ghul.ArgumentOutOfRangeException` when `count` is negative.
+        ///
+        /// - count: how many bytes
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] is
+            if count < 0 then
+                throw Ghul.ArgumentOutOfRangeException("count", "count is negative")
+            fi
+
+            while input.count < count do
+                let got = await receive()
+
+                if let failed: Result.ERROR[int, Error] = got then
+                    return Result.ERROR[ARRAY[ubyte]?, Error](failed.error)
+                fi
+
+                if got! == 0 then
+                    return Result.OK[ARRAY[ubyte]?, Error](null)
+                fi
+            od
+
+            return Result.OK[ARRAY[ubyte]?, Error](input.take(count))
+        si
+
+        /// Sends everything in `output` to the peer.
+        flush() -> Future[Result[unit, Error]] is
+            _start(false)
+
+            try
+                return await _flush()
+            finally
+                _sending = false
+            yrt
+        si
+
+        @IF.dotnet()
+        _flush() -> Future[Result[unit, Error]] is
+            let bytes = output.take(output.count)
+            let sent mut = 0
+            let wait = Ghul.Internal.WAIT.start(_ is si)
+
+            try
+                while sent < bytes.count do
+                    sent = sent + await _socket.send_async(System.ReadOnlyMemory[ubyte](bytes, sent, bytes.count - sent), System.Net.Sockets.SocketFlags.NONE, wait.token)
+                od
+            catch e: System.Net.Sockets.SocketException
+                return Result.ERROR[unit, Error](NET_HOST.failure(e, remote))
+            yrt
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        @IF.source_core()
+        _flush() -> Future[Result[unit, Error]] =>
+            Future.from_result[Result[unit, Error]](Result.ERROR[unit, Error](NET_HOST.unsupported()))
+
+        /// Sends `text`, as UTF-8, after anything already in `output`.
+        ///
+        /// - text: what to send
+        send(text: string) -> Future[Result[unit, Error]] is
+            output.put(text)
+            return await flush()
+        si
+
+        /// Sends `bytes` after anything already in `output`.
+        ///
+        /// - bytes: what to send
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] is
+            output.put(bytes)
+            return await flush()
+        si
+
+        /// Sends `text`, as UTF-8, and then a line feed, after anything
+        /// already in `output`.
+        ///
+        /// - text: the line, without its break
+        send_line(text: string) -> Future[Result[unit, Error]] is
+            output.put_line(text)
+            return await flush()
+        si
+
+        /// Sends everything in `output`, and then tells the peer nothing
+        /// more will be sent, so the peer's receives answer the end. This
+        /// end can go on receiving.
+        close_sending() -> Future[Result[unit, Error]] is
+            let flushed = await flush()
+
+            if let failed: Result.ERROR[unit, Error] = flushed then
+                return flushed
+            fi
+
+            return _close_sending()
+        si
+
+        @IF.dotnet()
+        _close_sending() -> Result[unit, Error] is
+            try
+                _socket.shutdown(System.Net.Sockets.SocketShutdown.SEND)
+            catch e: System.Net.Sockets.SocketException
+                return Result.ERROR[unit, Error](NET_HOST.failure(e, remote))
+            yrt
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        @IF.source_core()
+        _close_sending() -> Result[unit, Error] => Result.ERROR[unit, Error](NET_HOST.unsupported())
+
+        /// Closes the connection at once, dropping anything in `output`
+        /// not yet sent. `close_sending` is the form that sends it first.
+        close() is
+            if _closed then
+                return
+            fi
+
+            _closed = true
+            _close()
+        si
+
+        @IF.dotnet()
+        _close() is
+            _socket.dispose()
+        si
+
+        @IF.source_core()
+        _close() is si
+
+        /// Closes the connection, as `close` does.
+        dispose() is
+            close()
+        si
+
+        _start(receiving: bool) is
+            if _closed then
+                throw Ghul.InvalidOperationException("the connection is closed")
+            fi
+
+            if receiving then
+                if _receiving then
+                    throw Ghul.InvalidOperationException("a receive is already waiting on this connection")
+                fi
+
+                _receiving = true
+            else
+                if _sending then
+                    throw Ghul.InvalidOperationException("a send is already waiting on this connection")
+                fi
+
+                _sending = true
+            fi
+        si
+    si
+si

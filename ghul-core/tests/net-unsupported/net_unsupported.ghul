@@ -1,0 +1,63 @@
+use default
+use Net
+
+// IO.Bytes and Net.Address behave as on .NET; every network operation
+// answers UNSUPPORTED until this target has sockets.
+
+let bytes = IO.Bytes()
+bytes.put("one\ntwo\r\nthr")
+write_line("lines: {bytes.take_line()} {bytes.take_line()} {bytes.take_line() ?? "(none)"} left {bytes.count}")
+bytes.put_line("ee")
+write_line("completed: {bytes.take_line()} left {bytes.count}")
+
+let encoded = Text.Encoding.utf8.get_bytes("aé")
+bytes.put(encoded, 0, 2)
+write_line("cut: [{bytes.take_text()}] left {bytes.count}")
+bytes.put(encoded, 2, 1)
+write_line("joined: [{bytes.take_text()}] left {bytes.count}")
+
+bytes.put([1ub, 2ub, 3ub, 4ub])
+write_line("index of 3: {bytes.index_of(3ub) ?? -1}, of 9: {bytes.index_of(9ub) ?? -1}")
+let two = bytes.take(2)
+write_line("took {two.count}, then index of 3: {bytes.index_of(3ub) ?? -1}")
+bytes.take(2)
+write_line("rest when empty: {bytes.take_rest() ?? "(none)"}")
+
+for i in 0..2000 do
+    bytes.put_line("line {i}")
+od
+
+let all_back mut = true
+
+for i in 0..2000 do
+    all_back = all_back /\ bytes.take_line() =~ "line {i}"
+od
+
+write_line("2000 lines back in order: {all_back}, left {bytes.count}")
+
+for text in ["10.0.200.1", "::1", "::", "fe80:0:0:0:0:0:1:2", "1:0:2:0:0:0:0:3", "::ffff:10.0.0.1"] do
+    write_line("{text} -> {describe(Address.parse(text))}")
+od
+
+for text in ["1.2.3.256", "1::2::3", "localhost", ":::"] do
+    write_line("{text} -> {describe(Address.parse(text))}")
+od
+
+write_line("endpoints: {Endpoint(Address.LOOPBACK, 80)} {Endpoint(Address.LOOPBACK_V6, 80)}")
+
+describe(address: Address?) -> string => if address? then "{address}" else "(not an address)" fi
+
+show[T](what: string, result: Ghul.Result[T, Net.Error]) is
+    if let failed: Ghul.Result.ERROR[T, Net.Error] = result then
+        write_line("{what}: {failed.error}")
+    else
+        write_line("{what}: succeeded")
+    fi
+si
+
+show("resolve an address", await resolve("127.0.0.1"))
+show("resolve a name", await resolve("localhost"))
+show("connect", await Tcp.connect(Endpoint(Address.LOOPBACK, 80)))
+show("connect by name", await Tcp.connect("localhost", 80))
+show("listen", await Tcp.listen(0))
+show("listen at", await Tcp.listen(Endpoint(Address.LOOPBACK, 0)))

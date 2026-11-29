@@ -78,6 +78,43 @@ namespace Concurrency is
         await Future.yield()
     si
 
+    /// Lets `future` go on without anything waiting for it. Where it
+    /// fails, the failure is written to standard error rather than lost.
+    ///
+    /// - future: what to let go on
+    detach(future: Future) is
+        _report_failure(future)
+    si
+
+    /// Lets `future` go on without anything waiting for it. Where it
+    /// fails or answers an error, that is written to standard error rather
+    /// than lost.
+    ///
+    /// - future: what to let go on
+    detach[T, E](future: Future[Ghul.Result[T, E]]) is
+        _report_error(future)
+    si
+
+    _report_failure(future: Future) -> Future is
+        try
+            await future
+        catch e: Ghul.Exception
+            IO.Std.error.write_line("a detached future failed: {e.message}")
+        yrt
+    si
+
+    _report_error[T, E](future: Future[Ghul.Result[T, E]]) -> Future is
+        try
+            let result = await future
+
+            if let failed: Ghul.Result.ERROR[T, E] = result then
+                IO.Std.error.write_line("a detached future answered an error: {failed.error}")
+            fi
+        catch e: Ghul.Exception
+            IO.Std.error.write_line("a detached future failed: {e.message}")
+        yrt
+    si
+
     /// Starts `body` on a thread of its own, running on that thread's
     /// event loop, and answers a future for its result. On wasm, which runs
     /// one thread, `body` starts on the calling thread's loop.
