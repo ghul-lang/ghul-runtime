@@ -226,7 +226,7 @@ namespace Tests is
             let threw mut = false
 
             try
-                let _ = [("a", 1), ("a", 2)] |> collect_map()
+                [("a", 1), ("a", 2)] |> collect_map()
             catch e: Ghul.ArgumentException
                 threw = true
             yrt

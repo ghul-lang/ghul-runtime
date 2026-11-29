@@ -64,7 +64,7 @@ entry() is
     write_line("a task with a result is a task: {tasks[0].is_completed} {tasks[1].is_completed}")
 
     try
-        let _ = fails().result
+        fails().result
     catch e: Ghul.AggregateException
         write_line("aggregate: {e.inner_exception?.message}")
     yrt

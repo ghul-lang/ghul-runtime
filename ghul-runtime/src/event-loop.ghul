@@ -33,7 +33,7 @@ namespace Concurrency is
     ///
     /// - future: what to wait for
     run[T](future: Future[T]) -> T is
-        EVENT_LOOP.drive(() => future)
+        let _ = EVENT_LOOP.drive(() => future)
         return _result(future)
     si
 
@@ -42,7 +42,7 @@ namespace Concurrency is
     ///
     /// - future: what to wait for
     run(future: Future) is
-        EVENT_LOOP.drive(() => future)
+        let _ = EVENT_LOOP.drive(() => future)
         future.get_awaiter().get_result()
     si
 
@@ -83,7 +83,7 @@ namespace Concurrency is
     ///
     /// - future: what to let go on
     detach(future: Future) is
-        _report_failure(future)
+        let _ = _report_failure(future)
     si
 
     /// Lets `future` go on without anything waiting for it. Where it
@@ -92,7 +92,7 @@ namespace Concurrency is
     ///
     /// - future: what to let go on
     detach[T, E](future: Future[Ghul.Result[T, E]]) is
-        _report_error(future)
+        let _ = _report_error(future)
     si
 
     _report_failure(future: Future) -> Future is
