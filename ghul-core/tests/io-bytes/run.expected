@@ -1,0 +1,19 @@
+lines: one two (none) left 3
+completed: three left 0
+cut: [a] left 1
+joined: [é] left 0
+index of 3: 2, of 9: -1
+took 2, then index of 3: 0
+rest when empty: (none)
+2000 lines back in order: true, left 0
+10.0.200.1 -> 10.0.200.1
+::1 -> ::1
+:: -> ::
+fe80:0:0:0:0:0:1:2 -> fe80::1:2
+1:0:2:0:0:0:0:3 -> 1:0:2::3
+::ffff:10.0.0.1 -> ::ffff:10.0.0.1
+1.2.3.256 -> (not an address)
+1::2::3 -> (not an address)
+localhost -> (not an address)
+::: -> (not an address)
+endpoints: 127.0.0.1:80 [::1]:80

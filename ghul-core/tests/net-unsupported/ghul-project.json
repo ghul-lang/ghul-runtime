@@ -1,6 +1,6 @@
 {
     "name": "net-unsupported",
-    "targets": ["wasm", "llvm"],
+    "targets": ["wasm"],
     "sources": ["*.ghul"],
     "dependencies": {
         "ghul-runtime": { "path": "../../.." }

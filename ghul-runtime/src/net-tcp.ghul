@@ -57,7 +57,28 @@ namespace Net.Tcp is
     /// A connection to `endpoint`.
     ///
     /// - endpoint: where to connect
-    @IF.source_core()
+    @IF.llvm()
+    connect(endpoint: Endpoint) -> Future[Result[Connection, Error]] is
+        let opened = Ghul.Internal.SOCKET.open(endpoint.address)
+
+        if let failed: Result.ERROR[Ghul.Internal.SOCKET, int] = opened then
+            return Result.ERROR[Connection, Error](Ghul.Internal.POSIX_NET.failure(failed.error, endpoint))
+        fi
+
+        let socket = opened!
+
+        if let failed: Result.ERROR[int, int] = await socket.connect(endpoint) then
+            socket.close()
+            return Result.ERROR[Connection, Error](Ghul.Internal.POSIX_NET.failure(failed.error, endpoint))
+        fi
+
+        return Result.OK[Connection, Error](Connection(socket))
+    si
+
+    /// A connection to `endpoint`.
+    ///
+    /// - endpoint: where to connect
+    @IF.wasm()
     connect(endpoint: Endpoint) -> Future[Result[Connection, Error]] =>
         Future.from_result[Result[Connection, Error]](Result.ERROR[Connection, Error](NET_HOST.unsupported()))
 
@@ -78,7 +99,15 @@ namespace Net.Tcp is
     /// where the system has version 6.
     ///
     /// - port: the port to listen on; 0 lets the system choose one
-    @IF.source_core()
+    @IF.llvm()
+    listen(port: int) -> Future[Result[Listener, Error]] =>
+        Future.from_result[Result[Listener, Error]](_listen(Endpoint(Address.ANY_V6, port), true))
+
+    /// A listener on `port` on every interface, version 4 and version 6
+    /// where the system has version 6.
+    ///
+    /// - port: the port to listen on; 0 lets the system choose one
+    @IF.wasm()
     listen(port: int) -> Future[Result[Listener, Error]] => listen(Endpoint(Address.ANY, port))
 
     /// A listener at `endpoint`.
@@ -91,7 +120,14 @@ namespace Net.Tcp is
     /// A listener at `endpoint`.
     ///
     /// - endpoint: the address and port to listen at; port 0 lets the system choose one
-    @IF.source_core()
+    @IF.llvm()
+    listen(endpoint: Endpoint) -> Future[Result[Listener, Error]] =>
+        Future.from_result[Result[Listener, Error]](_listen(endpoint, false))
+
+    /// A listener at `endpoint`.
+    ///
+    /// - endpoint: the address and port to listen at; port 0 lets the system choose one
+    @IF.wasm()
     listen(endpoint: Endpoint) -> Future[Result[Listener, Error]] =>
         Future.from_result[Result[Listener, Error]](Result.ERROR[Listener, Error](NET_HOST.unsupported()))
 
@@ -114,6 +150,30 @@ namespace Net.Tcp is
         return Result.OK[Listener, Error](Listener(socket))
     si
 
+    // Where `dual` is set and the system has no version 6, listens on
+    // every version 4 interface instead.
+    @IF.llvm()
+    _listen(endpoint: Endpoint, dual: bool) -> Result[Listener, Error] is
+        let opened = Ghul.Internal.SOCKET.open(endpoint.address)
+
+        if let failed: Result.ERROR[Ghul.Internal.SOCKET, int] = opened then
+            if dual /\ failed.error == Ghul.Internal.POSIX_NET.EAFNOSUPPORT then
+                return _listen(Endpoint(Address.ANY, endpoint.port), false)
+            fi
+
+            return Result.ERROR[Listener, Error](Ghul.Internal.POSIX_NET.failure(failed.error, endpoint))
+        fi
+
+        let socket = opened!
+
+        if let failed: Result.ERROR[int, int] = socket.listen(endpoint, dual) then
+            socket.close()
+            return Result.ERROR[Listener, Error](Ghul.Internal.POSIX_NET.failure(failed.error, endpoint))
+        fi
+
+        return Result.OK[Listener, Error](Listener(socket))
+    si
+
     /// A listener: what accepts the connections peers make to one endpoint.
     class Listener: Ghul.Disposable is
         /// Where the listener listens, with the port the system chose
@@ -123,10 +183,19 @@ namespace Net.Tcp is
         @IF.dotnet()
         _socket: System.Net.Sockets.Socket
 
+        @IF.llvm()
+        _socket: Ghul.Internal.SOCKET
+
         @IF.dotnet()
         init(socket: System.Net.Sockets.Socket) is
             _socket = socket
             endpoint = NET_HOST.from_dotnet(socket.local_end_point)
+        si
+
+        @IF.llvm()
+        init(socket: Ghul.Internal.SOCKET) is
+            _socket = socket
+            endpoint = socket.local
         si
 
         /// The next connection a peer makes.
@@ -143,7 +212,19 @@ namespace Net.Tcp is
         si
 
         /// The next connection a peer makes.
-        @IF.source_core()
+        @IF.llvm()
+        accept() -> Future[Result[Connection, Error]] is
+            let accepted = await _socket.accept()
+
+            if let failed: Result.ERROR[Ghul.Internal.SOCKET, int] = accepted then
+                return Result.ERROR[Connection, Error](Ghul.Internal.POSIX_NET.failure(failed.error, endpoint))
+            fi
+
+            return Result.OK[Connection, Error](Connection(accepted!))
+        si
+
+        /// The next connection a peer makes.
+        @IF.wasm()
         accept() -> Future[Result[Connection, Error]] =>
             Future.from_result[Result[Connection, Error]](Result.ERROR[Connection, Error](NET_HOST.unsupported()))
 
@@ -154,7 +235,13 @@ namespace Net.Tcp is
         si
 
         /// Stops listening. Connections already accepted stay open.
-        @IF.source_core()
+        @IF.llvm()
+        close() is
+            _socket.close()
+        si
+
+        /// Stops listening. Connections already accepted stay open.
+        @IF.wasm()
         close() is si
 
         /// Stops listening, as `close` does.
@@ -187,7 +274,10 @@ namespace Net.Tcp is
         @IF.dotnet()
         _socket: System.Net.Sockets.Socket
 
-        @IF.dotnet()
+        @IF.llvm()
+        _socket: Ghul.Internal.SOCKET
+
+        @IF.not.wasm()
         _buffer: ARRAY[ubyte]
 
         @IF.dotnet()
@@ -196,6 +286,16 @@ namespace Net.Tcp is
             _buffer = Collections.LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
             local = NET_HOST.from_dotnet(socket.local_end_point)
             remote = NET_HOST.from_dotnet(socket.remote_end_point)
+            input = IO.Bytes()
+            output = IO.Bytes()
+        si
+
+        @IF.llvm()
+        init(socket: Ghul.Internal.SOCKET) is
+            _socket = socket
+            _buffer = Collections.LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
+            local = socket.local
+            remote = socket.remote
             input = IO.Bytes()
             output = IO.Bytes()
         si
@@ -240,7 +340,19 @@ namespace Net.Tcp is
             yrt
         si
 
-        @IF.source_core()
+        @IF.llvm()
+        _receive() -> Future[Result[int, Error]] is
+            let got = await _socket.receive(_buffer)
+
+            if let failed: Result.ERROR[int, int] = got then
+                return Result.ERROR[int, Error](Ghul.Internal.POSIX_NET.failure(failed.error, remote))
+            fi
+
+            input.put(_buffer, 0, got!)
+            return Result.OK[int, Error](got!)
+        si
+
+        @IF.wasm()
         _receive() -> Future[Result[int, Error]] =>
             Future.from_result[Result[int, Error]](Result.ERROR[int, Error](NET_HOST.unsupported()))
 
@@ -325,7 +437,25 @@ namespace Net.Tcp is
             return Result.OK[unit, Error](unit())
         si
 
-        @IF.source_core()
+        @IF.llvm()
+        _flush() -> Future[Result[unit, Error]] is
+            let bytes = output.take(output.count)
+            let (sent, failure) = await _socket.send(bytes, 0, bytes.count)
+
+            if failure != 0 then
+                // What was not sent goes back to the front of `output`,
+                // ahead of anything put there while the send waited.
+                let added = output.take(output.count)
+                output.put(bytes, sent, bytes.count - sent)
+                output.put(added)
+
+                return Result.ERROR[unit, Error](Ghul.Internal.POSIX_NET.failure(failure, remote))
+            fi
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        @IF.wasm()
         _flush() -> Future[Result[unit, Error]] =>
             Future.from_result[Result[unit, Error]](Result.ERROR[unit, Error](NET_HOST.unsupported()))
 
@@ -378,7 +508,16 @@ namespace Net.Tcp is
             return Result.OK[unit, Error](unit())
         si
 
-        @IF.source_core()
+        @IF.llvm()
+        _close_sending() -> Result[unit, Error] is
+            if let failed: Result.ERROR[int, int] = _socket.shutdown_sending() then
+                return Result.ERROR[unit, Error](Ghul.Internal.POSIX_NET.failure(failed.error, remote))
+            fi
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        @IF.wasm()
         _close_sending() -> Result[unit, Error] => Result.ERROR[unit, Error](NET_HOST.unsupported())
 
         /// Closes the connection at once, dropping anything in `output`
@@ -397,7 +536,12 @@ namespace Net.Tcp is
             _socket.dispose()
         si
 
-        @IF.source_core()
+        @IF.llvm()
+        _close() is
+            _socket.close()
+        si
+
+        @IF.wasm()
         _close() is si
 
         /// Closes the connection, as `close` does.
