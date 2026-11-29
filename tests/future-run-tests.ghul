@@ -1,0 +1,78 @@
+namespace Tests is
+    use Ghul
+
+    use Concurrency.AtomicBool
+    use Concurrency.Future
+    use Concurrency.Semaphore
+    use Concurrency.run
+
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    // Future.run starts its work at once, whatever the calling thread does
+    // next, as it does on llvm.
+    @TestClass()
+    class FutureRunShould is
+        init() is si
+
+        @Test()
+        start_its_work_while_the_caller_is_busy() is
+            let flag = AtomicBool(false)
+            let _ = Future.run(() is flag.store(true) si)
+
+            is_true(_seen_while_busy(flag))
+        si
+
+        @Test()
+        start_its_work_while_the_caller_is_blocked() is
+            let gate = Semaphore(0)
+            let _ = Future.run(() is gate.release() si)
+
+            gate.lock()
+        si
+
+        @Test()
+        start_its_work_from_a_detached_task() is
+            let flag = AtomicBool(false)
+
+            run(() -> Future is
+                Concurrency.detach(_runs_and_pauses(flag))
+                is_true(_seen_while_busy(flag))
+            si)
+        si
+
+        @Test()
+        complete_with_the_result_or_what_the_work_threw() is
+            are_equal(42, run(Future.run(() => 6 * 7)))
+
+            let thrown = InvalidOperationException("boom")
+            let caught: Exception? mut = null
+
+            try
+                run(Future.run(() -> int => throw thrown))
+            catch e: InvalidOperationException
+                caught = e
+            yrt
+
+            is_true(caught == thrown)
+        si
+
+        _runs_and_pauses(flag: AtomicBool) -> Future is
+            let _ = Future.run(() is flag.store(true) si)
+            await Concurrency.pause()
+        si
+
+        // Spins until `flag` is set or five seconds pass, answering whether
+        // it was set: the caller never awaits, so its own queued work never
+        // runs.
+        _seen_while_busy(flag: AtomicBool) -> bool is
+            let deadline = Time.DateTime.now.add_milliseconds(5000.0).ticks
+
+            while !flag.load() /\ Time.DateTime.now.ticks < deadline do
+            od
+
+            return flag.load()
+        si
+    si
+si
