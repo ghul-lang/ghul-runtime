@@ -1,0 +1,12 @@
+namespace Ghul is
+    use Ghul.Attribute
+
+    /// Marks a type whose values are not to be discarded where they are
+    /// made: the compiler warns where an expression statement drops one, or
+    /// a function literal returns one to a slot that discards its value.
+    /// Written `@Ghul.MustUse()`. `let _ = value` discards one deliberately.
+    @suppress("non-upper-snake-case-name")
+    class MustUseAttribute: Attribute is
+        init() is si
+    si
+si
