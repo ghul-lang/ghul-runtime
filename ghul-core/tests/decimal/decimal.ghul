@@ -6,5 +6,5 @@ f(price: decimal) -> bool =>
     price < price + 2.25m /\ price =~ price
 
 entry() is
-    let _ = f(1.5m)
+    f(1.5m)
 si

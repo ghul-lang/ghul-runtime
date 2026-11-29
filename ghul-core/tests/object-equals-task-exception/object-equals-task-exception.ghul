@@ -17,7 +17,7 @@ write_line("{object.equals(none, none)} {object.equals(a, none)} {object.equals(
 let failed: Concurrency.Future[int] = Concurrency.Future.from_exception[int](Ghul.Exception("inner cause"))
 
 try
-    let _ = failed.result;
+    failed.result
 catch e: Ghul.Exception
     write_line("threw: {e.get_base_exception().message}")
 yrt
@@ -25,7 +25,7 @@ yrt
 let inferred: Concurrency.Future[string] = Concurrency.Future.from_exception(Ghul.Exception("by context"))
 
 try
-    let _ = inferred.result;
+    inferred.result
 catch e: Ghul.Exception
     write_line("threw: {e.get_base_exception().message}")
 yrt

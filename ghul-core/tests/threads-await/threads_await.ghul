@@ -65,7 +65,7 @@ write_line("order {order |> join(", ")}")
 // worker waits for a flag only that queued work sets.
 let flag = AtomicBool(false)
 
-Concurrency.Future.run(() is flag.store(true) si)
+Concurrency.detach(Concurrency.Future.run(() is flag.store(true) si))
 
 let waiter = start(() -> int is
     while !flag.load() do
