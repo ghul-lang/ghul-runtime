@@ -1,6 +1,6 @@
 {
     "name": "process-run-concurrent",
-    "targets": ["llvm"],
+    "targets": ["wasm", "llvm"],
     "dependencies": {
         "ghul-runtime": { "path": "../.." }
     }

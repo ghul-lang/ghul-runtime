@@ -32,7 +32,7 @@ namespace Ghul.Internal is
 
         // A connection to `endpoint`.
         connect(endpoint: Endpoint) -> Future[Result[HOST_SOCKET, Error]] static is
-            let (status, answer) = await HOST_NET.operation(HOST_NET.start_connect(endpoint.address.to_string(), endpoint.port))
+            let (status, answer) = await HOST_OPERATION.wait(HOST_NET.start_connect(endpoint.address.to_string(), endpoint.port))
 
             if status != HOST_INBOX.DONE then
                 return Result.ERROR[HOST_SOCKET, Error](HOST_NET.failure(status, answer, endpoint))
@@ -44,7 +44,7 @@ namespace Ghul.Internal is
         // A listener at `endpoint`, on every interface of both versions
         // where `dual` is set and `endpoint` is the version 6 any address.
         listen(endpoint: Endpoint, dual: bool) -> Future[Result[HOST_SOCKET, Error]] static is
-            let (status, answer) = await HOST_NET.operation(HOST_NET.start_listen(endpoint.address.to_string(), endpoint.port, dual))
+            let (status, answer) = await HOST_OPERATION.wait(HOST_NET.start_listen(endpoint.address.to_string(), endpoint.port, dual))
 
             if status != HOST_INBOX.DONE then
                 return Result.ERROR[HOST_SOCKET, Error](HOST_NET.failure(status, answer, endpoint))
@@ -58,7 +58,7 @@ namespace Ghul.Internal is
 
         // The next connection a peer makes to this listener.
         accept() -> Future[Result[HOST_SOCKET, Error]] is
-            let (status, answer) = await HOST_NET.operation(HOST_NET.start_accept(_handle))
+            let (status, answer) = await HOST_OPERATION.wait(HOST_NET.start_accept(_handle))
 
             if status != HOST_INBOX.DONE then
                 return Result.ERROR[HOST_SOCKET, Error](HOST_NET.failure(status, answer, local))
@@ -70,7 +70,7 @@ namespace Ghul.Internal is
         // Up to `max` bytes from the peer; none once it has finished
         // sending.
         receive(max: int) -> Future[Result[ARRAY[ubyte], Error]] is
-            let (status, answer) = await HOST_NET.operation(HOST_NET.start_receive(_handle, max))
+            let (status, answer) = await HOST_OPERATION.wait(HOST_NET.start_receive(_handle, max))
 
             if status != HOST_INBOX.DONE then
                 return Result.ERROR[ARRAY[ubyte], Error](HOST_NET.failure(status, answer, remote))
@@ -81,7 +81,7 @@ namespace Ghul.Internal is
 
         // Sends `count` bytes of `bytes` from `index`.
         send(bytes: ARRAY[ubyte], index: int, count: int) -> Future[Result[unit, Error]] is
-            let (status, answer) = await HOST_NET.operation(HOST_NET.start_send(_handle, HOST_INBOX.text_of(bytes, index, count)))
+            let (status, answer) = await HOST_OPERATION.wait(HOST_NET.start_send(_handle, HOST_INBOX.text_of(bytes, index, count)))
 
             if status != HOST_INBOX.DONE then
                 return Result.ERROR[unit, Error](HOST_NET.failure(status, answer, remote))
@@ -93,7 +93,7 @@ namespace Ghul.Internal is
         // Tells the peer nothing more will be sent, once what was sent has
         // gone.
         close_sending() -> Future[Result[unit, Error]] is
-            let (status, answer) = await HOST_NET.operation(HOST_NET.start_close_sending(_handle))
+            let (status, answer) = await HOST_OPERATION.wait(HOST_NET.start_close_sending(_handle))
 
             if status != HOST_INBOX.DONE then
                 return Result.ERROR[unit, Error](HOST_NET.failure(status, answer, remote))
@@ -110,21 +110,6 @@ namespace Ghul.Internal is
 
     // The host's socket operations, and what their answers mean.
     class HOST_NET is
-        // Waits for host operation `id`, answering its status and bytes.
-        // Abandoning the wait cancels the operation. An id of -1, which a
-        // host with no helper answers, completes at once as unsupported.
-        operation(id: int) -> Future[(status: int, answer: string)] static is
-            if id < 0 then
-                return Future.from_result[(status: int, answer: string)]((-1, ""))
-            fi
-
-            let wait = WAIT[(status: int, answer: string)].start(() is HOST_INBOX.cancel(id) si)
-
-            HOST_INBOX.expect(id, (status: int, answer: string) is wait.complete((status, answer)) si)
-
-            return wait.future
-        si
-
         // The connection the helper describes as its handle, then this
         // end's address and port, then the peer's.
         connection(answer: string) -> HOST_SOCKET static is
@@ -138,7 +123,7 @@ namespace Ghul.Internal is
 
         // The addresses `host` names, looked up by the host.
         resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static is
-            let (status, answer) = await operation(start_resolve(host))
+            let (status, answer) = await HOST_OPERATION.wait(start_resolve(host))
 
             if status != HOST_INBOX.DONE then
                 let (code, message) = _code(answer)

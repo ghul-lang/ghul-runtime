@@ -272,6 +272,14 @@ export async function run(options = {}) {
         net_close: (handle) => inbox.post("net_close", [handle]),
         net_resolve: (host) => inbox.start("net_resolve", [host]),
 
+        // Runs the program process_begin and process_add_argument named
+        // in the inbox's helper, answering the operation's id, or -1
+        // where this host has no helper; its output and error are then
+        // read a piece at a time, and released.
+        process_start: () => inbox.start("process_run", processes.command()),
+        process_read: (handle, stream, max) => inbox.start("process_read", [handle, stream, max]),
+        process_release: (handle) => inbox.post("process_release", [handle]),
+
         heap_bytes: (force) => heap_bytes(force),
 
         // The engine collects on its own schedule: there is nothing to tune.
@@ -1520,6 +1528,10 @@ function node_processes() {
             return result.status;
         },
 
+        // The program and arguments process_begin and
+        // process_add_argument named, for the inbox's helper to run.
+        command: () => [file, args.slice()],
+
         process_failure: () => failure,
         process_output: () => result?.stdout?.toString("utf8") ?? null,
         process_error: () => result?.stderr?.toString("utf8") ?? null,
@@ -1542,6 +1554,7 @@ function node_processes() {
 const no_processes = {
     process_begin: () => {},
     process_add_argument: () => {},
+    command: () => ["", []],
     process_run: () => -1,
     process_failure: () => 2,
     process_output: () => null,
@@ -1736,6 +1749,8 @@ function node_inbox() {
             const { workerData, parentPort } = await import("node:worker_threads");
             const net = await import("node:net");
             const dns = await import("node:dns");
+            const child_process = await import("node:child_process");
+            const os = await import("node:os");
 
             const view = new Int32Array(workerData.ring);
             const bytes = new Uint8Array(workerData.ring);
@@ -1892,8 +1907,80 @@ function node_inbox() {
                 // so what arrives waits in the kernel, and in chunks,
                 // until the program asks for it.
                 ...net_operations(),
+
+                ...process_operations(),
             };
 
+
+            // Programs the program runs, by handle: each is run with this
+            // process's standard input, and what it writes to its output
+            // and error is held until the program has read it all, a
+            // piece at a time, and released it.
+            function process_operations() {
+                const finished = new Map();
+                let next_handle = 1;
+
+                return {
+                    process_run(id, [file, args]) {
+                        const output = [];
+                        const error = [];
+                        let settled = false;
+                        let child;
+
+                        const settle = (status, data) => {
+                            if (!settled) {
+                                settled = true;
+                                complete(id, status, data);
+                            }
+                        };
+
+                        try {
+                            child = child_process.spawn(file, args, { stdio: [0, "pipe", "pipe"] });
+                        } catch (failure) {
+                            settle(FAILED, (failure.code ?? "EOTHER") + "\\n" + (failure.message ?? ""));
+                            return;
+                        }
+
+                        child.stdout.on("data", (chunk) => output.push(chunk));
+                        child.stderr.on("data", (chunk) => error.push(chunk));
+                        child.once("error", (failure) => settle(FAILED, (failure.code ?? "EOTHER") + "\\n" + (failure.message ?? "")));
+                        child.once("close", (code, signal) => {
+                            const handle = next_handle++;
+                            const status = code ?? 128 + (os.constants.signals[signal] ?? 0);
+
+                            finished.set(handle, { streams: [Buffer.concat(output), Buffer.concat(error)], read: [0, 0] });
+                            settle(DONE, handle + " " + status);
+                        });
+
+                        cancels.set(id, () => {
+                            child.kill();
+                            settle(CANCELLED, "");
+                        });
+                    },
+
+                    // Up to max bytes more of stream 0, the output, or 1,
+                    // the error; none once all of it has been read.
+                    process_read(id, [handle, stream, max]) {
+                        const held = finished.get(Number(handle));
+
+                        if (held === undefined) {
+                            complete(id, DONE, "");
+                            return;
+                        }
+
+                        const which = Number(stream);
+                        const from = held.read[which];
+                        const piece = held.streams[which].subarray(from, from + Math.max(1, Number(max)));
+
+                        held.read[which] = from + piece.length;
+                        complete(id, DONE, new Uint8Array(piece));
+                    },
+
+                    process_release(_, [handle]) {
+                        finished.delete(Number(handle));
+                    },
+                };
+            }
 
             function net_operations() {
                 const connections = new Map();
