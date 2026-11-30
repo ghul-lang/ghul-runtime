@@ -1957,6 +1957,13 @@ function node_inbox() {
                         child.stderr.on("data", (chunk) => error.push(chunk));
                         child.once("error", (failure) => settle(FAILED, failure_answer(failure)));
                         child.once("close", (code, signal) => {
+                            // A run already answered, as failed or
+                            // cancelled, gave the program no handle to
+                            // read or release its output by.
+                            if (settled) {
+                                return;
+                            }
+
                             const handle = next_handle++;
                             const status = code ?? 128 + (os.constants.signals[signal] ?? 0);
 
