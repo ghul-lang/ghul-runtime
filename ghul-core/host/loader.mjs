@@ -177,6 +177,7 @@ export async function run(options = {}) {
     const input_files = Object.entries(options.files ?? {}).map(([path, content]) => [path, file_bytes(content)]);
     const files = (options.file_system ?? (options.files === undefined && options.onfile === undefined)) && is_node ? node_files() : no_files;
     const processes = is_node ? node_processes() : no_processes;
+    const inbox = is_node ? node_inbox() : no_inbox;
 
     const started = performance.now();
 
@@ -251,6 +252,14 @@ export async function run(options = {}) {
 
         stdin_pending: () => (flush_stdout(), pump.pending()),
         stdin_wait: (ms) => (flush_stdout(), pump.wait(ms)),
+
+        // What the program waits on stays visible while it waits.
+        inbox_wait: (ms) => (flush_stdout(), inbox.inbox_wait(ms)),
+        inbox_take: () => inbox.inbox_take(),
+        inbox_status: () => inbox.inbox_status(),
+        inbox_bytes: () => inbox.inbox_bytes(),
+        inbox_cancel: (id) => inbox.inbox_cancel(id),
+        inbox_test: (kind, argument) => inbox.inbox_test(kind, argument),
 
         heap_bytes: (force) => heap_bytes(force),
 
@@ -1652,6 +1661,426 @@ function node_stdin(readSync) {
 
     return pull;
 }
+
+// The host inbox: how the operations a program starts complete while the
+// program is still inside its one call. A helper worker runs each
+// operation and writes its completion into a ring in shared memory; the
+// program takes completions from the ring whenever it would otherwise
+// wait, and waits on the ring with Atomics.wait.
+//
+// The ring is a byte stream between two offsets, as stdin_pump's is: each
+// entry is a twelve-byte head (the operation's id, its status, and the
+// length of its bytes, each a little-endian u32) and then the bytes,
+// copied in up to two pieces where it crosses the end. The helper is the
+// only writer and the program the only reader. USED is the bytes in the
+// ring and COUNT the entries; WAKE is the cell the program sleeps on and
+// the helper bumps after each entry; ROOM is the cell the helper sleeps on
+// while the ring is full and the program bumps each time it takes one;
+// HEART is bumped by the helper on a timer.
+//
+// The helper is started on the first operation and unref'd, so it never
+// holds the process open: operations still running when the program ends
+// are abandoned. A helper that stops beating is lost: the events that
+// would report it never reach a thread inside a wasm call, so the program
+// checks the heart while it waits, and fails every operation outstanding
+// when the heart has been still for HEART_TIMEOUT_MS.
+function node_inbox() {
+    const RING_BYTES = 4 * 1024 * 1024;
+    const HEADER = 64;
+    const DATA = RING_BYTES - HEADER;
+    const ENTRY_HEAD = 12;
+    const MAX_ENTRY = 1024 * 1024;
+    const WRITE = 0;
+    const READ = 1;
+    const USED = 2;
+    const COUNT = 3;
+    const WAKE = 4;
+    const ROOM = 5;
+    const HEART = 6;
+    const HEART_TIMEOUT_MS = 5000;
+    const SLICE_MS = 100;
+
+    const LOST = 3;
+    const LOST_TEXT = "the host's helper stopped answering";
+
+    let worker = null;
+    let view = null;
+    let bytes = null;
+
+    let next_id = 1;
+    const outstanding = new Set();
+    let lost = false;
+    const lost_completions = [];
+
+    let heart = 0;
+    let heart_at = 0;
+
+    let taken_status = 0;
+    let taken_bytes = "";
+
+    const worker_source = `
+        // An async IIFE importing what it needs, for the reason
+        // stdin_pump's helper gives.
+        (async () => {
+            const { workerData, parentPort } = await import("node:worker_threads");
+
+            const view = new Int32Array(workerData.ring);
+            const bytes = new Uint8Array(workerData.ring);
+            const HEADER = ${HEADER};
+            const DATA = ${DATA};
+            const ENTRY_HEAD = ${ENTRY_HEAD};
+            const MAX_ENTRY = ${MAX_ENTRY};
+            const WRITE = ${WRITE};
+            const USED = ${USED};
+            const COUNT = ${COUNT};
+            const WAKE = ${WAKE};
+            const ROOM = ${ROOM};
+            const HEART = ${HEART};
+
+            const DONE = 0;
+            const FAILED = 1;
+            const CANCELLED = 2;
+
+            const encoder = new TextEncoder();
+
+            setInterval(() => Atomics.add(view, HEART, 1), 500);
+
+            const put = (at, piece) => {
+                const first = Math.min(piece.length, DATA - at);
+
+                bytes.set(piece.subarray(0, first), HEADER + at);
+
+                if (first < piece.length) {
+                    bytes.set(piece.subarray(first), HEADER);
+                }
+
+                return (at + piece.length) % DATA;
+            };
+
+            // Completions the ring had no room for yet, in order.
+            const backlog = [];
+            let flushing = false;
+
+            const flush = () => {
+                while (backlog.length > 0) {
+                    const [id, status, data] = backlog[0];
+                    const size = ENTRY_HEAD + data.length;
+
+                    if (DATA - Atomics.load(view, USED) < size) {
+                        if (!flushing) {
+                            flushing = true;
+
+                            const wait = () => {
+                                const seen = Atomics.load(view, ROOM);
+
+                                if (DATA - Atomics.load(view, USED) >= size) {
+                                    flushing = false;
+                                    flush();
+                                    return;
+                                }
+
+                                const waiting = Atomics.waitAsync(view, ROOM, seen, 50);
+
+                                if (waiting.async) {
+                                    waiting.value.then(wait);
+                                } else {
+                                    setTimeout(wait, 0);
+                                }
+                            };
+
+                            wait();
+                        }
+
+                        return;
+                    }
+
+                    backlog.shift();
+
+                    const head = new Uint8Array(ENTRY_HEAD);
+                    const head_view = new DataView(head.buffer);
+
+                    head_view.setUint32(0, id, true);
+                    head_view.setUint32(4, status, true);
+                    head_view.setUint32(8, data.length, true);
+
+                    let at = Atomics.load(view, WRITE);
+
+                    at = put(at, head);
+                    at = put(at, data);
+
+                    Atomics.store(view, WRITE, at);
+                    Atomics.add(view, USED, size);
+                    Atomics.add(view, COUNT, 1);
+                    Atomics.add(view, WAKE, 1);
+                    Atomics.notify(view, WAKE);
+                }
+            };
+
+            // Whatever an operation answers with is bytes: a string is taken
+            // as latin1, one byte for each code unit.
+            const as_bytes = (data) => {
+                if (data instanceof Uint8Array) return data;
+
+                const text = String(data ?? "");
+                const out = new Uint8Array(text.length);
+
+                for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 255;
+
+                return out;
+            };
+
+            const cancels = new Map();
+
+            const complete = (id, status, data) => {
+                cancels.delete(id);
+
+                let payload = as_bytes(data);
+
+                if (payload.length > MAX_ENTRY) {
+                    status = FAILED;
+                    payload = as_bytes("ETOOBIG");
+                }
+
+                backlog.push([id, status, payload]);
+                flush();
+            };
+
+            // The operations, by name: each is given its id, its arguments
+            // and complete, and may register how to cancel it.
+            const operations = {
+                test_timer(id, [milliseconds]) {
+                    const timer = setTimeout(() => complete(id, DONE, "after " + milliseconds), Number(milliseconds));
+
+                    cancels.set(id, () => {
+                        clearTimeout(timer);
+                        complete(id, CANCELLED, "");
+                    });
+                },
+
+                test_fail(id, [code]) {
+                    complete(id, FAILED, code);
+                },
+
+                test_bytes(id, [count]) {
+                    const data = new Uint8Array(Number(count));
+
+                    for (let i = 0; i < data.length; i++) data[i] = i & 255;
+
+                    complete(id, DONE, data);
+                },
+
+                test_stop() {
+                    process.exit(0);
+                },
+            };
+
+            parentPort.on("message", (message) => {
+                if (message.cancel !== undefined) {
+                    cancels.get(message.cancel)?.();
+                    return;
+                }
+
+                const operation = operations[message.op];
+
+                if (operation === undefined) {
+                    complete(message.id, FAILED, "EUNKNOWNOP");
+                    return;
+                }
+
+                try {
+                    operation(message.id, message.args);
+                } catch (error) {
+                    complete(message.id, FAILED, error.code ?? error.message);
+                }
+            });
+        })();
+    `;
+
+    const start_helper = () => {
+        const ring = new SharedArrayBuffer(RING_BYTES);
+
+        view = new Int32Array(ring);
+        bytes = new Uint8Array(ring);
+
+        worker = new node_worker_threads.Worker(worker_source, {
+            eval: true,
+            workerData: { ring },
+        });
+
+        worker.unref();
+        heart_at = Date.now();
+    };
+
+    // Whether the helper is still beating; once it is not, every
+    // operation outstanding fails as lost.
+    const check_heart = () => {
+        const now = Date.now();
+        const beat = Atomics.load(view, HEART);
+
+        if (beat !== heart) {
+            heart = beat;
+            heart_at = now;
+            return;
+        }
+
+        if (now - heart_at > HEART_TIMEOUT_MS && outstanding.size > 0) {
+            lost = true;
+
+            for (const id of outstanding) {
+                lost_completions.push(id);
+            }
+
+            outstanding.clear();
+        }
+    };
+
+    const waiting = () => lost_completions.length + (view === null ? 0 : Atomics.load(view, COUNT));
+
+    // Copies `length` bytes out of the ring from `at`, joining the two
+    // pieces where they cross the end.
+    const read = (at, length) => {
+        const first = Math.min(length, DATA - at);
+
+        if (first === length) {
+            return bytes.slice(HEADER + at, HEADER + at + length);
+        }
+
+        const out = new Uint8Array(length);
+
+        out.set(bytes.subarray(HEADER + at, HEADER + DATA), 0);
+        out.set(bytes.subarray(HEADER, HEADER + length - first), first);
+
+        return out;
+    };
+
+    // Starts operation `op` with `args` and answers its id. Once the
+    // helper is lost, an operation started fails as lost at once.
+    const start = (op, args) => {
+        const id = next_id;
+
+        next_id = next_id >= 0x7fffffff ? 1 : next_id + 1;
+
+        if (lost) {
+            lost_completions.push(id);
+            return id;
+        }
+
+        if (worker === null) {
+            start_helper();
+        }
+
+        outstanding.add(id);
+        worker.postMessage({ id, op, args });
+
+        return id;
+    };
+
+    // Waits up to `milliseconds`, or without limit where it is negative,
+    // until a completion is waiting, and answers how many are.
+    const inbox_wait = (milliseconds) => {
+        if (waiting() > 0) {
+            return waiting();
+        }
+
+        if (view === null) {
+            if (milliseconds > 0) {
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+            }
+
+            return 0;
+        }
+
+        const deadline = milliseconds < 0 ? Infinity : Date.now() + milliseconds;
+
+        for (;;) {
+            const seen = Atomics.load(view, WAKE);
+
+            if (waiting() > 0) {
+                return waiting();
+            }
+
+            const left = deadline - Date.now();
+
+            if (left <= 0) {
+                return 0;
+            }
+
+            Atomics.wait(view, WAKE, seen, Math.min(left, SLICE_MS));
+            check_heart();
+        }
+    };
+
+    // Takes the next completion, answering its id, or -1 where none is
+    // waiting; its status and bytes stay readable until the next take.
+    const inbox_take = () => {
+        if (lost_completions.length > 0) {
+            taken_status = LOST;
+            taken_bytes = LOST_TEXT;
+
+            return lost_completions.shift();
+        }
+
+        while (view !== null && Atomics.load(view, COUNT) > 0) {
+            const at = Atomics.load(view, READ);
+            const head = new DataView(read(at, ENTRY_HEAD).buffer);
+            const id = head.getUint32(0, true);
+            const length = head.getUint32(8, true);
+            const status = head.getUint32(4, true);
+            const data = byte_text(read((at + ENTRY_HEAD) % DATA, length));
+
+            Atomics.store(view, READ, (at + ENTRY_HEAD + length) % DATA);
+            Atomics.sub(view, USED, ENTRY_HEAD + length);
+            Atomics.sub(view, COUNT, 1);
+            Atomics.add(view, ROOM, 1);
+            Atomics.notify(view, ROOM);
+
+            // A completion that arrives after the helper was found lost
+            // has already been answered.
+            if (outstanding.delete(id)) {
+                taken_status = status;
+                taken_bytes = data;
+
+                return id;
+            }
+        }
+
+        return -1;
+    };
+
+    return {
+        start,
+        inbox_wait,
+        inbox_take,
+        inbox_status: () => taken_status,
+        inbox_bytes: () => taken_bytes,
+
+        inbox_cancel(id) {
+            if (worker !== null && outstanding.has(id)) {
+                worker.postMessage({ cancel: id });
+            }
+        },
+
+        inbox_test: (kind, argument) => start("test_" + kind, [String(argument)]),
+    };
+}
+
+// The host inbox where operations cannot run: a page or a Worker has no
+// helper yet, so every operation is refused, and a wait is a sleep.
+const no_inbox = {
+    start: () => -1,
+    inbox_wait: (milliseconds) => {
+        if (milliseconds > 0) {
+            sleep_in_page(milliseconds);
+        }
+
+        return 0;
+    },
+    inbox_take: () => -1,
+    inbox_status: () => 0,
+    inbox_bytes: () => "",
+    inbox_cancel: () => {},
+    inbox_test: () => -1,
+};
 
 async function load(module) {
     if (module instanceof ArrayBuffer || ArrayBuffer.isView(module)) {

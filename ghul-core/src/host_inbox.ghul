@@ -1,0 +1,121 @@
+// What completes a wasm program's waits from outside it. The program runs
+// inside one call from its host, so nothing the host does reaches it as a
+// callback: the host completes the operations the program started into a
+// ring in shared memory, which the program takes from whenever it would
+// otherwise wait (host/loader.mjs).
+@IF.wasm()
+namespace Ghul.Internal is
+    use Collections.MAP
+    use Collections.QUEUE
+
+    // The operations the host is running for the program, each with what
+    // its completion does with the status and bytes it carries. A
+    // completion's work runs as ordinary queued work, in order with the
+    // rest.
+    class HOST_INBOX is
+        // The operation did what was asked, and its bytes are the answer.
+        DONE: int static => 0
+
+        // The operation failed, and its bytes are the host's code for why.
+        FAILED: int static => 1
+
+        // The operation was abandoned before it finished.
+        CANCELLED: int static => 2
+
+        // The host stopped answering before the operation finished.
+        HOST_LOST: int static => 3
+
+        _expected: MAP[int, (int, string) -> void] static
+
+        init() static is
+            _expected = MAP[int, (int, string) -> void]()
+        si
+
+        // Records that the host will complete operation `id`, and what its
+        // completion does.
+        expect(id: int, on_complete: (int, string) -> void) static is
+            _expected[id] = on_complete
+        si
+
+        // Whether the host is still running an operation for the program.
+        is_waiting: bool static => _expected.count > 0
+
+        // Moves the work of every completion the host has delivered onto
+        // `ready`, answering whether there was any.
+        take(ready: QUEUE[() -> void]) -> bool static is
+            let moved mut = false
+            let id mut = _take()
+
+            while id >= 0 do
+                let status = _taken_status()
+                let bytes = _taken_bytes()
+
+                if _expected.contains_key(id) then
+                    let on_complete = _expected[id]
+
+                    _expected.remove(id)
+                    ready.enqueue(() is on_complete(status, bytes) si)
+                    moved = true
+                fi
+
+                id = _take()
+            od
+
+            return moved
+        si
+
+        // Waits up to `milliseconds` for the host to complete an operation,
+        // or as long as one is outstanding where `milliseconds` is
+        // negative.
+        wait(milliseconds: long) static is
+            _wait(if milliseconds > cast long(int.max_value) then int.max_value else cast int(milliseconds) fi)
+        si
+
+        // Asks the host to abandon operation `id`. Its completion still
+        // arrives, as cancelled or as whatever finished first.
+        cancel(id: int) static is
+            _cancel(id)
+        si
+
+        /// Tests only: starts the host's test operation `kind` with
+        /// `argument`, and answers its id and a future of the status and
+        /// bytes it completes with. The id is -1, and the future completes
+        /// at once with status -1, where the host cannot run operations.
+        ///
+        /// - kind: `timer` (completes after `argument` milliseconds),
+        ///   `fail` (fails with `argument` as its code), `bytes` (completes
+        ///   with `argument` bytes, byte i being i modulo 256) or `stop`
+        ///   (stops the host's helper, so the operation never completes)
+        /// - argument: what the operation is given
+        start_test_operation_for_testing(kind: string, argument: string) -> (id: int, completion: Concurrency.Future[(status: int, bytes: string)]) static is
+            let completer = Concurrency.Completer[(status: int, bytes: string)]()
+            let id = _test_start(kind, argument)
+
+            if id < 0 then
+                completer.set_result((-1, ""))
+            else
+                expect(id, (status: int, bytes: string) is completer.set_result((status, bytes)) si)
+            fi
+
+            return (id, completer.task)
+        si
+
+        @intrinsic("host.inbox_wait")
+        _wait(milliseconds: int) -> int static
+
+        @intrinsic("host.inbox_take")
+        _take() -> int static
+
+        @intrinsic("host.inbox_status")
+        _taken_status() -> int static
+
+        @intrinsic("host.inbox_bytes")
+        _taken_bytes() -> string static
+
+        @intrinsic("host.inbox_cancel")
+        _cancel(id: int) static
+
+        @intrinsic("host.inbox_test")
+        _test_start(kind: string, argument: string) -> int static
+    si
+si

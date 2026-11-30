@@ -1,0 +1,27 @@
+use default
+
+use Ghul.Internal.HOST_INBOX
+
+// A program ends when its entry finishes: an operation the host is still
+// running is abandoned, and the helper running it doesn't keep the
+// process alive. The test runs itself as a child that starts a minute's
+// operation and ends, under a timeout that a child kept alive would hit.
+
+describe(result: Ghul.Result[Process.Output, Process.Error]) -> string =>
+    if let ran: Ghul.Result.OK = result then
+        "exit {ran.value.exit_code}: {ran.value.output.trim()}"
+    else
+        "could not run the child"
+    fi
+
+entry(args: string[]) is
+    if args.count > 0 /\ args[0] =~ "child" then
+        HOST_INBOX.start_test_operation_for_testing("timer", "60000")
+        write_line("the child started a minute's operation and ended")
+        return
+    fi
+
+    let result = Concurrency.run(Process.run("timeout", ["20", "node", "out/wasm/host-inbox-program-end.mjs", "child"]))
+
+    write_line(describe(result))
+si
