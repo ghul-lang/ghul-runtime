@@ -28,6 +28,8 @@ namespace Tests is
             bytes.put_line("ee")
 
             are_equal("three", bytes.take_line())
+
+            is_true(!bytes.line_length()?)
             are_equal(0, bytes.count)
         si
 
@@ -190,6 +192,45 @@ namespace Tests is
         _succeed() -> Future[Result[int, Net.Error]] is
             await Concurrency.pause()
             return Result.OK[int, Net.Error](1)
+        si
+    si
+
+    @TestClass()
+    class BytesLineSearchShould is
+        init() is si
+
+        @Test()
+        answer_the_length_of_the_next_line_without_its_break() is
+            let bytes = IO.Bytes()
+            bytes.put("one\r\ntwo")
+
+            are_equal(3, bytes.line_length())
+            are_equal("one", bytes.take_line())
+            is_true(!bytes.line_length()?)
+
+            bytes.put_line("")
+
+            are_equal(3, bytes.line_length())
+            are_equal("two", bytes.take_line())
+        si
+
+        @Test()
+        find_a_line_after_the_front_is_compacted() is
+            let bytes = IO.Bytes()
+            let long = LIST[ubyte](Ghul.Pipes.repeat(97ub, 5000)).to_array()
+
+            bytes.put(long)
+            bytes.put("\nab")
+
+            are_equal(5000, bytes.line_length())
+            are_equal(5001, bytes.take(5001).count)
+            is_true(!bytes.line_length()?)
+
+            bytes.put("cd\nlast")
+
+            are_equal("abcd", bytes.take_line())
+            is_true(!bytes.take_line()?)
+            are_equal(4, bytes.count)
         si
     si
 
@@ -498,6 +539,81 @@ namespace Tests is
         si
 
         @Test()
+        answer_line_too_long_for_a_line_over_the_maximum() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                server.max_line_length = 5
+
+                await client.send("12345\r\n12345\n123456\n")!
+
+                are_equal("12345", await server.receive_line()!)
+                are_equal("12345", await server.receive_line()!)
+                _is_too_long(await server.receive_line(), 5)
+                _is_too_long(await server.receive_line(), 5)
+                are_equal(7, server.input.count)
+            si)
+        si
+
+        @Test()
+        answer_line_too_long_before_the_line_feed_arrives() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                server.max_line_length = 5
+
+                await client.send("1234567")!
+
+                _is_too_long(await server.receive_line(), 5)
+                server.input.take(server.input.count)
+
+                await client.send_line("after")!
+                are_equal("after", await server.receive_line()!)
+            si)
+        si
+
+        @Test()
+        take_a_long_line_in_many_pieces_and_keep_to_the_default_maximum() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                are_equal(1024 * 1024, server.max_line_length)
+
+                let piece = LIST[ubyte](Ghul.Pipes.repeat(97ub, 1000)).to_array()
+                let receiving = server.receive_line()
+
+                for i in 0..300 do
+                    await client.send(piece)!
+                od
+
+                await client.send_line("")!
+                are_equal(300000, (await receiving!)!.length)
+
+                let over = LIST[ubyte](Ghul.Pipes.repeat(97ub, 1024 * 1024 + 2)).to_array()
+
+                client.output.put(over)
+                let sending mut = client.flush()
+                _is_too_long(await server.receive_line(), 1024 * 1024)
+                await sending!
+                server.input.take(server.input.count)
+
+                server.max_line_length = 2 * 1024 * 1024
+
+                client.output.put(over)
+                client.output.put_line("")
+                sending = client.flush()
+                are_equal(1024 * 1024 + 2, (await server.receive_line()!)!.length)
+                await sending!
+            si)
+        si
+
+        @Test()
         wrap_a_dotnet_socket() is
             run(() is
                 let (server, client) = await _pair()
@@ -508,6 +624,14 @@ namespace Tests is
                 await wrapped.send_line("wrapped")!
                 are_equal("wrapped", await server.receive_line()!)
             si)
+        si
+
+        _is_too_long[T](result: Result[T, Net.Error], maximum: int) is
+            if let failed: Result.ERROR[T, Net.Error] = result then
+                is_true(failed.error =~ Net.Error.LINE_TOO_LONG(maximum), "{failed.error}")
+            else
+                is_true(false, "a line over the maximum succeeded")
+            fi
         si
 
         _is_closed[T](result: Result[T, Net.Error]) is

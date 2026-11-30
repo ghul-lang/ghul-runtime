@@ -4,6 +4,15 @@ ends: true true 127.0.0.1
 pieces: hello / world é
 split character: é
 exact bytes: 3 3 then 2
+line limit: at the maximum: 12345 12345
+line limit: one over: Error.LINE_TOO_LONG(maximum = 5)
+line limit: again: Error.LINE_TOO_LONG(maximum = 5), 7 bytes kept
+line limit: no line feed yet: Error.LINE_TOO_LONG(maximum = 5)
+line limit: next line: after
+long lines: default maximum 1048576
+long lines: in 300 pieces: 300000
+long lines: over the default: Error.LINE_TOO_LONG(maximum = 1048576)
+long lines: with a larger maximum: 1048578
 end: last line, with no break
 end: (null) false 0
 end: still open this way
