@@ -1912,6 +1912,18 @@ function node_inbox() {
             };
 
 
+            // A failure is answered as its code and its message on two
+            // lines. This text is evaluated as the helper's source, so the
+            // line break is written as a character code rather than as an
+            // escape the enclosing template would also read.
+            function two_lines(first, second) {
+                return first + String.fromCharCode(10) + second;
+            }
+
+            function failure_answer(error) {
+                return two_lines(error.code ?? "EOTHER", error.message ?? "");
+            }
+
             // Programs the program runs, by handle: each is run with this
             // process's standard input, and what it writes to its output
             // and error is held until the program has read it all, a
@@ -1937,13 +1949,13 @@ function node_inbox() {
                         try {
                             child = child_process.spawn(file, args, { stdio: [0, "pipe", "pipe"] });
                         } catch (failure) {
-                            settle(FAILED, (failure.code ?? "EOTHER") + "\\n" + (failure.message ?? ""));
+                            settle(FAILED, failure_answer(failure));
                             return;
                         }
 
                         child.stdout.on("data", (chunk) => output.push(chunk));
                         child.stderr.on("data", (chunk) => error.push(chunk));
-                        child.once("error", (failure) => settle(FAILED, (failure.code ?? "EOTHER") + "\\n" + (failure.message ?? "")));
+                        child.once("error", (failure) => settle(FAILED, failure_answer(failure)));
                         child.once("close", (code, signal) => {
                             const handle = next_handle++;
                             const status = code ?? 128 + (os.constants.signals[signal] ?? 0);
@@ -1992,13 +2004,8 @@ function node_inbox() {
                 const unmap = (address) =>
                     address === undefined ? "0.0.0.0" : address.startsWith("::ffff:") && address.includes(".") ? address.slice(7) : address;
 
-                // A failure is answered as its code and its message on two
-                // lines. This text is evaluated as the helper's source, so
-                // the line break is written as a character code rather than
-                // as an escape the enclosing template would also read.
-                const line_break = String.fromCharCode(10);
-                const failure = (error) => (error.code ?? "EOTHER") + line_break + (error.message ?? "");
-                const closed = "ECANCELED" + line_break + "the socket is closed";
+                const failure = failure_answer;
+                const closed = two_lines("ECANCELED", "the socket is closed");
 
                 // Answers the waiting receive, where there is one and
                 // something to answer it with.
