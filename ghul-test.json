@@ -18,6 +18,15 @@
         "llvm": {
             "extends": "projects",
             "build_targets": ["llvm"]
+        },
+
+        // The programs under dotnet-tests/, which build for .NET, which
+        // ghul-cli does not: each is an SDK project referencing this
+        // repository's runtime project, built with `dotnet build` by the
+        // compiler the tool manifest pins.
+        "dotnet": {
+            "build": "msbuild",
+            "compiler": "project"
         }
     }
 }

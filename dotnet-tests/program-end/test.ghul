@@ -1,0 +1,35 @@
+use default
+use Concurrency.Future
+
+// The program ends when its last top-level statement finishes: a started
+// thread, the work Future.run started, and a detached task still going are
+// abandoned, and none of them keeps the program from ending.
+
+busy_for(milliseconds: int) is
+    let deadline = Time.DateTime.utc_now.ticks + long(milliseconds) * 10_000L
+
+    while Time.DateTime.utc_now.ticks < deadline do
+    od
+si
+
+later() -> Future is
+    await Concurrency.pause()
+    await Concurrency.pause()
+    write_line("the detached task went on after the entry finished")
+si
+
+let thread = Concurrency.start(() is
+    busy_for(30_000)
+    write_line("the thread went on after the entry finished")
+si)
+
+let work = Future.run(() is
+    busy_for(30_000)
+    write_line("the work went on after the entry finished")
+si)
+
+Concurrency.detach(later())
+
+await Concurrency.pause()
+
+write_line("the entry finished")

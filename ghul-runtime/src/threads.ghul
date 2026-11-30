@@ -29,6 +29,8 @@ namespace Concurrency is
     start(body: () -> void, stack_size: int) -> Thread => Thread(body, stack_size)
 
     /// A thread running a body that answers nothing, started by `start`.
+    /// The program ends when its entry finishes, whether or not a thread
+    /// is still running: `join` the thread to wait for it.
     class Thread is
         _run: _THREAD_RUN
 
@@ -95,6 +97,8 @@ namespace Concurrency is
     si
 
     /// A thread running a body that answers a `T`, started by `start`.
+    /// The program ends when its entry finishes, whether or not a thread
+    /// is still running: `join` the thread to wait for it.
     class Thread[T] is
         _run: _THREAD_RUN
         _result: T
@@ -320,6 +324,7 @@ namespace Concurrency is
         _start(stack_size: int) is
             _completion = Concurrency.Completer(System.Threading.Tasks.TaskCreationOptions.RUN_CONTINUATIONS_ASYNCHRONOUSLY)
             _thread = System.Threading.Thread(System.Threading.ThreadStart(_execute), if stack_size > 0 then stack_size else DEFAULT_STACK_SIZE fi)
+            _thread.is_background = true
             _thread.start()
         si
 

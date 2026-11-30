@@ -1,0 +1,7 @@
+{
+    "name": "future-run-starts-at-once",
+    "targets": ["llvm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

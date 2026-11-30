@@ -151,9 +151,31 @@ namespace Concurrency is
         /// What an `await` reads to let queued work run before carrying on.
         `yield() -> YIELD_AWAITABLE static => YIELD_AWAITABLE()
 
-        /// A task that runs `action` when queued work next runs.
+        /// A task that runs `action`. On llvm it runs at once on a thread
+        /// of its own, as .NET runs it on a pool thread; the task completes
+        /// on the calling thread when its queued work next runs. On wasm,
+        /// which runs one thread, `action` runs on the calling thread when
+        /// its queued work next runs, so it waits for that thread to await.
         ///
         /// - action: what to run
+        @IF.llvm()
+        run(action: () -> void) -> Future static is
+            let task = Future()
+            let thread = Thread(action, RUN_STACK_SIZE)
+
+            thread.get_awaiter().on_completed(() is
+                try
+                    thread.join()
+                    task.state.complete()
+                catch e: Ghul.Exception
+                    task.state.fail(e)
+                yrt
+            si)
+
+            return task
+        si
+
+        @IF.wasm()
         run(action: () -> void) -> Future static is
             let task = Future()
 
@@ -169,10 +191,31 @@ namespace Concurrency is
             return task
         si
 
-        /// A task whose result is what `function` answers when queued work
-        /// next runs.
+        /// A task whose result is what `function` answers. On llvm it runs
+        /// at once on a thread of its own, as .NET runs it on a pool
+        /// thread; the task completes on the calling thread when its queued
+        /// work next runs. On wasm, which runs one thread, `function` runs
+        /// on the calling thread when its queued work next runs, so it
+        /// waits for that thread to await.
         ///
         /// - function: what to run
+        @IF.llvm()
+        run[T](function: () -> T) -> Future[T] static is
+            let task = Future[T]()
+            let thread = Thread[T](function, RUN_STACK_SIZE)
+
+            thread.get_awaiter().on_completed(() is
+                try
+                    task.set_result(thread.join())
+                catch e: Ghul.Exception
+                    task.state.fail(e)
+                yrt
+            si)
+
+            return task
+        si
+
+        @IF.wasm()
         run[T](function: () -> T) -> Future[T] static is
             let task = Future[T]()
 
@@ -186,6 +229,11 @@ namespace Concurrency is
 
             return task
         si
+
+        // The stack size, in bytes, of the thread `run` starts on llvm: the
+        // size of a thread-pool thread's stack on .NET.
+        @IF.llvm()
+        RUN_STACK_SIZE: int static => 1536 * 1024
 
         /// A task that completes once all of `tasks` complete. It throws what
         /// the first of them that threw threw.
