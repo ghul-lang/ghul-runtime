@@ -1,0 +1,114 @@
+use default
+use Net
+
+// What the llvm reactor does under connections on the loopback: a
+// collection while it waits, a failed poll, a descriptor closed
+// underneath.
+
+pair() -> Concurrency.Future[(Tcp.Connection, Tcp.Connection)] is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let accepted = listener.accept()
+    let client = await Tcp.connect(listener.endpoint)!
+
+    return (await accepted!, client)
+si
+
+error_of[T](result: Ghul.Result[T, Net.Error]) -> string =>
+    if let failed: Ghul.Result.ERROR[T, Net.Error] = result then "{failed.error}" else "succeeded" fi
+
+collect_then_connect(port: int) -> Concurrency.Future is
+    await Concurrency.sleep(30)
+    Ghul.GC.get_total_memory(true)
+
+    let peer = use await Tcp.connect(Endpoint(Address.LOOPBACK, port))!
+    await peer.send_line("after a collection")!
+    await peer.close_sending()!
+si
+
+collected_while_waiting() -> Concurrency.Future is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let port = listener.endpoint.port
+    let accepted = listener.accept()
+
+    // Another thread collects while this one, and the reactor, wait.
+    let other = Concurrency.start(() => collect_then_connect(port))
+
+    let server = use await accepted!
+    write_line("{await server.receive_line()!}")
+    await other
+si
+
+abandoned() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    Ghul.Internal.WAIT.record_for_testing()
+    let waiting = server.receive()
+    let waits = Ghul.Internal.WAIT.recorded_for_testing
+    let reason = Ghul.InvalidOperationException("abandoned")
+
+    waits[waits.count - 1].abandon(reason)
+
+    try
+        await waiting!
+        write_line("abandoned receive: completed")
+    catch e: Ghul.InvalidOperationException
+        write_line("abandoned receive: failed with {e.message}")
+    yrt
+
+    await client.send_line("after the abandoned one")!
+    write_line("next receive: {await server.receive_line()!}")
+si
+
+// A poll that fails for good fails every wait then registered, and the
+// reactor carries on for later ones.
+failed_poll() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    let waiting = server.receive()
+    Ghul.Internal.REACTOR.fail_next_poll_for_testing(22)
+    write_line("failed poll: {error_of(await waiting)}")
+
+    await client.send_line("after the failed poll")!
+    write_line("after failed poll: {await server.receive_line()!}")
+si
+
+// A descriptor closed under a pending wait is reported by poll as not
+// open; the wait completes, and the retried receive finds it closed.
+closed_underneath() -> Concurrency.Future is
+    let listener = Ghul.Internal.SOCKET.open(Address.LOOPBACK)!
+    listener.listen(Endpoint(Address.LOOPBACK, 0), false)!
+
+    let client = Ghul.Internal.SOCKET.open(Address.LOOPBACK)!
+    let connecting = client.connect(listener.local)
+    let server = await listener.accept()!
+    await connecting!
+
+    let pending = server.receive(LIST[ubyte](repeat(0ub, 16)).to_array())
+    Ghul.Internal.POSIX_NET.close(server.fd)
+
+    // A second wait wakes the reactor, which then polls the closed
+    // descriptor. Closing it also ends the stream the client receives.
+    let other = client.receive(LIST[ubyte](repeat(0ub, 16)).to_array())
+
+    if let failed: Ghul.Result.ERROR[int, int] = await pending then
+        write_line("closed underneath: errno {failed.error}")
+    else
+        write_line("closed underneath: succeeded")
+    fi
+
+    write_line("peer of the closed descriptor: received {await other!} bytes")
+
+    client.close()
+    listener.close()
+si
+
+await collected_while_waiting()
+await failed_poll()
+await closed_underneath()
+
+// The program ends here with the reactor started and nothing waiting.
+write_line("done")

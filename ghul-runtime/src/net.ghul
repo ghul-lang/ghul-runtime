@@ -110,7 +110,8 @@ namespace Net is
         /// The peer reset or abandoned the connection while it was in use.
         RESET
 
-        /// This program cannot open network connections where it runs.
+        /// This program cannot open network connections where it runs, such
+        /// as in a browser.
         UNSUPPORTED(message: string)
 
         /// The program closed the listener or connection the operation
@@ -356,11 +357,7 @@ namespace Ghul.Internal is
             Concurrency.start(() => Future.from_result[Result[ARRAY[Address], Error]](POSIX_NET.resolve(host)))
 
         @IF.wasm()
-        resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static =>
-            Future.from_result[Result[ARRAY[Address], Error]](Result.ERROR[ARRAY[Address], Error](unsupported()))
-
-        // What a program is told where it cannot open network connections.
-        unsupported() -> Error static => Error.UNSUPPORTED("network connections are not available on this target yet")
+        resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static => HOST_NET.resolve(host)
 
         // A .NET address as ours, a version 4 address mapped into version 6
         // answered as the version 4 one.
