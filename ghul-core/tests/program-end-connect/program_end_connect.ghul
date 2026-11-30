@@ -1,0 +1,9 @@
+use default
+use Net
+
+// The program ends with its last statement, while a detached connect
+// waits on an address that does not answer. Whether it is still waiting
+// or has already failed, the program ends the same way.
+
+Concurrency.detach(Tcp.connect(Endpoint(Address.parse("10.255.255.1")!, 9)))
+write_line("end")

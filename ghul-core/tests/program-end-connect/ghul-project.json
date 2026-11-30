@@ -1,0 +1,8 @@
+{
+    "name": "program-end-connect",
+    "targets": ["llvm"],
+    "sources": ["*.ghul"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../../.." }
+    }
+}

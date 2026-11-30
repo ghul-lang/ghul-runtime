@@ -161,12 +161,8 @@ misuse() -> Concurrency.Future is
 
     client.close()
 
-    try
-        await client.send_line("too late")!
-        write_line("after close: allowed")
-    catch e: Ghul.InvalidOperationException
-        write_line("after close: {e.message}")
-    yrt
+    write_line("send after close: {error_of(await client.send_line("too late"))}")
+    write_line("receive after close: {error_of(await client.receive_line())}")
 si
 
 closed_while_accepting() -> Concurrency.Future is
@@ -177,6 +173,19 @@ closed_while_accepting() -> Concurrency.Future is
     listener.close()
 
     write_line("closed while accepting: {error_of(await accepting)}")
+    write_line("accept after close: {error_of(await listener.accept())}")
+si
+
+closed_while_receiving() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use client
+
+    let receiving = server.receive()
+
+    await Concurrency.sleep(20)
+    server.close()
+
+    write_line("closed while receiving: {error_of(await receiving)}")
 si
 
 collect_then_connect(port: int) -> Concurrency.Future is
@@ -278,6 +287,7 @@ await two_peers()
 await failures()
 await misuse()
 await closed_while_accepting()
+await closed_while_receiving()
 await collected_while_waiting()
 await abandoned()
 await failed_poll()

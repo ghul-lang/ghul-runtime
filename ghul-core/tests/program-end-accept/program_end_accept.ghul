@@ -1,0 +1,10 @@
+use default
+use Net
+
+// The program ends with its last statement, while a detached accept
+// waits on a listener no peer connects to.
+
+let listener = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+
+Concurrency.detach(listener.accept())
+write_line("end")

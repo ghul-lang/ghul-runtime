@@ -455,22 +455,45 @@ namespace Tests is
         si
 
         @Test()
-        refuse_use_after_close() is
+        answer_closed_to_use_after_close() is
             run(() is
                 let (server, client) = await _pair()
                 use server
 
                 client.close()
 
-                let thrown mut = false
+                _is_closed(await client.send_line("too late"))
+                _is_closed(await client.receive_line())
+                _is_closed(await client.close_sending())
+            si)
+        si
 
-                try
-                    await client.send_line("too late")
-                catch e: InvalidOperationException
-                    thrown = true
-                yrt
+        @Test()
+        answer_closed_to_a_receive_whose_connection_closes_under_it() is
+            run(() is
+                let (server, client) = await _pair()
+                use client
 
-                is_true(thrown)
+                let receiving = server.receive()
+
+                await Concurrency.sleep(20)
+                server.close()
+
+                _is_closed(await receiving)
+            si)
+        si
+
+        @Test()
+        answer_closed_to_an_accept_whose_listener_closes_under_it() is
+            run(() is
+                let listener = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+                let accepting = listener.accept()
+
+                await Concurrency.sleep(20)
+                listener.close()
+
+                _is_closed(await accepting)
+                _is_closed(await listener.accept())
             si)
         si
 
@@ -485,6 +508,14 @@ namespace Tests is
                 await wrapped.send_line("wrapped")!
                 are_equal("wrapped", await server.receive_line()!)
             si)
+        si
+
+        _is_closed[T](result: Result[T, Net.Error]) is
+            if let failed: Result.ERROR[T, Net.Error] = result then
+                is_true(failed.error =~ Net.Error.CLOSED, "{failed.error}")
+            else
+                is_true(false, "succeeded on a closed socket")
+            fi
         si
 
         // A connection from a fresh listener: the end that accepted, and
