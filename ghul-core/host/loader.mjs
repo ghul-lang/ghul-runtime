@@ -1905,8 +1905,13 @@ function node_inbox() {
                 const unmap = (address) =>
                     address === undefined ? "0.0.0.0" : address.startsWith("::ffff:") && address.includes(".") ? address.slice(7) : address;
 
-                const failure = (error) => (error.code ?? "EOTHER") + "\\n" + (error.message ?? "");
-                const closed = "ECANCELED\\nthe socket is closed";
+                // A failure is answered as its code and its message on two
+                // lines. This text is evaluated as the helper's source, so
+                // the line break is written as a character code rather than
+                // as an escape the enclosing template would also read.
+                const line_break = String.fromCharCode(10);
+                const failure = (error) => (error.code ?? "EOTHER") + line_break + (error.message ?? "");
+                const closed = "ECANCELED" + line_break + "the socket is closed";
 
                 // Answers the waiting receive, where there is one and
                 // something to answer it with.
