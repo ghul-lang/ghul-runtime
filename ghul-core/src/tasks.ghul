@@ -832,7 +832,8 @@ namespace Concurrency is
     // A thread's queue of work, and the delays waiting on the clock: each
     // thread runs its own tasks. On llvm, work another thread hands this
     // one arrives in its inbox, which it has once it first waits on
-    // another thread.
+    // another thread. On wasm, what the host completes arrives
+    // through the host's inbox.
     class SCHEDULER is
         LIVE_CHECK_MILLISECONDS: long static => 50L
 
@@ -1068,14 +1069,37 @@ namespace Concurrency is
             fi
         si
 
+        // On wasm what completes a wait from outside is the host, which
+        // delivers to the program's one thread.
         @IF.wasm()
-        _take_from_inbox() -> bool => false
+        _take_from_inbox() -> bool => Ghul.Internal.HOST_INBOX.take(_ready)
 
         @IF.wasm()
-        _waits_on_another_thread() -> bool => false
+        _waits_on_another_thread() -> bool => Ghul.Internal.HOST_INBOX.is_waiting
 
+        // Waits for the host to complete an operation, or for the earliest
+        // delay to fall due, completing it if it has.
         @IF.wasm()
-        _wait_for_another_thread() is si
+        _wait_for_another_thread() is
+            if _timers.count == 0 then
+                Ghul.Internal.HOST_INBOX.wait(-1L)
+                return
+            fi
+
+            let earliest = _earliest_timer()
+            let remaining = _timers[earliest].due - Time.monotonic_ms()
+
+            if remaining > 0L then
+                Ghul.Internal.HOST_INBOX.wait(remaining)
+            fi
+
+            if Time.monotonic_ms() >= _timers[earliest].due then
+                let (_, state) = _timers[earliest]
+
+                _timers.remove_at(earliest)
+                state.complete()
+            fi
+        si
 
         _earliest_timer() -> int is
             let earliest mut = 0

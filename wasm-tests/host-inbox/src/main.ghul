@@ -1,0 +1,77 @@
+use default
+
+use Collections.LIST
+use Concurrency.Future
+
+use Ghul.Internal.HOST_INBOX
+
+// Host operations complete into the program while it runs: each resumes
+// the task awaiting it, in the order they finish, and the scheduler waits
+// for them rather than finding nothing left to wait for.
+
+host(kind: string, argument: string) -> Future[(status: int, bytes: string)] =>
+    HOST_INBOX.start_test_operation_for_testing(kind, argument).completion
+
+let order = LIST[string]()
+
+timed(name: string, milliseconds: int) -> Future is
+    let (status, bytes) = await host("timer", "{milliseconds}")
+    order.add("{name} {status} {bytes}")
+si
+
+slept(milliseconds: int) -> Future is
+    await Concurrency.sleep(milliseconds)
+    order.add("sleep {milliseconds}")
+si
+
+// Three operations at once finish in order of length, in about the time
+// of the longest rather than the sum.
+let watch = Time.Stopwatch.start_new()
+
+await Future.when_all([timed("a", 300), timed("b", 100), timed("c", 200)])
+
+write_line("{order}")
+write_line("overlapped: {watch.elapsed_milliseconds < 550L}")
+
+// A host operation and a delay complete in one wait.
+order.clear()
+
+await Future.when_all([timed("host", 200), slept(100)])
+
+write_line("{order}")
+
+// A blocking wait from code that is not asynchronous drives the same
+// loop, so a host operation still completes under it.
+blocking() -> int is
+    let (status, _) = Concurrency.run(host("timer", "50"))
+    return status
+si
+
+write_line("run: {blocking()}")
+
+// A failure carries the host's code.
+let (failed, code) = await host("fail", "ECONNREFUSED")
+
+write_line("failed: {failed == HOST_INBOX.FAILED} {code}")
+
+// A cancelled operation completes at once, as cancelled.
+let (id, long_one) = HOST_INBOX.start_test_operation_for_testing("timer", "60000")
+
+HOST_INBOX.cancel(id)
+
+let (cancelled, _) = await long_one
+
+write_line("cancelled: {cancelled == HOST_INBOX.CANCELLED}")
+
+// Completions larger in all than the ring arrive whole, the host holding
+// back what does not fit until the program has taken room.
+let large = [host("bytes", "{1024 * 1024}") for _ in 0..12]
+let intact mut = true
+
+for f in large do
+    let (status, bytes) = await f
+
+    intact = intact /\ status == HOST_INBOX.DONE /\ bytes.length == 1024 * 1024 /\ int(bytes[1000]) == 1000 % 256
+od
+
+write_line("large: {intact}")

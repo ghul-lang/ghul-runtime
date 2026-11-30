@@ -1,0 +1,7 @@
+{
+    "name": "host-inbox",
+    "targets": ["wasm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

@@ -1,0 +1,22 @@
+use default
+
+use Ghul.Internal.HOST_INBOX
+
+// A helper that stops answering fails the operations still outstanding,
+// once its heart has been still long enough, rather than leaving the
+// program waiting for ever; an operation started after that fails at once.
+
+let (_, outstanding) = HOST_INBOX.start_test_operation_for_testing("timer", "60000")
+let (_, stopping) = HOST_INBOX.start_test_operation_for_testing("stop", "")
+
+let (lost, why) = await outstanding
+
+write_line("outstanding: {lost == HOST_INBOX.HOST_LOST} {why}")
+
+let (stopped, _) = await stopping
+
+write_line("the stop itself: {stopped == HOST_INBOX.HOST_LOST}")
+
+let (later, _) = await HOST_INBOX.start_test_operation_for_testing("timer", "10").completion
+
+write_line("started after: {later == HOST_INBOX.HOST_LOST}")
