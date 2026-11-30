@@ -35,10 +35,9 @@ namespace Process is
     /// input and capturing its standard output and standard error. The
     /// future completes when the program has finished, with its `Output`
     /// whatever its exit status, or with an `Error` where it could not be
-    /// started. On .NET and the llvm target the program runs while the
-    /// caller's other tasks go on; on the wasm target the program has
-    /// finished by the time `run` returns, and a wasm program run anywhere
-    /// but Node cannot start a program, and is told so.
+    /// started. The program runs while the caller's other tasks go on. A
+    /// wasm program run anywhere but Node cannot start a program, and is
+    /// told so.
     ///
     /// - file_name: the program to run; a name with no directory is
     ///   looked for on the `PATH`
@@ -82,10 +81,9 @@ namespace Process is
     /// input and capturing its standard output and standard error. The
     /// future completes when the program has finished, with its `Output`
     /// whatever its exit status, or with an `Error` where it could not be
-    /// started. On .NET and the llvm target the program runs while the
-    /// caller's other tasks go on; on the wasm target the program has
-    /// finished by the time `run` returns, and a wasm program run anywhere
-    /// but Node cannot start a program, and is told so.
+    /// started. The program runs while the caller's other tasks go on. A
+    /// wasm program run anywhere but Node cannot start a program, and is
+    /// told so.
     ///
     /// - file_name: the program to run; a name with no directory is
     ///   looked for on the `PATH`
@@ -101,17 +99,15 @@ namespace Process is
     /// input and capturing its standard output and standard error. The
     /// future completes when the program has finished, with its `Output`
     /// whatever its exit status, or with an `Error` where it could not be
-    /// started. On .NET and the llvm target the program runs while the
-    /// caller's other tasks go on; on the wasm target the program has
-    /// finished by the time `run` returns, and a wasm program run anywhere
-    /// but Node cannot start a program, and is told so.
+    /// started. The program runs while the caller's other tasks go on. A
+    /// wasm program run anywhere but Node cannot start a program, and is
+    /// told so.
     ///
     /// - file_name: the program to run; a name with no directory is
     ///   looked for on the `PATH`
     /// - arguments: the arguments to pass, each as one argument
     @IF.wasm()
-    run(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] =>
-        Future.from_result(Ghul.Internal.PROCESS_HOST.run_here(file_name, arguments))
+    run(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] => Ghul.Internal.PROCESS_HOST.run_beside(file_name, arguments)
 si
 
 namespace Ghul.Internal is
@@ -150,8 +146,13 @@ namespace Ghul.Internal is
                 add_argument(argument)
             od
 
-            let exit_code = run()
+            return ran(file_name, run())
+        si
 
+        // What a run that answered `exit_code` did, -1 meaning the program
+        // could not start.
+        @IF.source_core()
+        ran(file_name: string, exit_code: int) -> Ghul.Result[Output, Error] static is
             if exit_code == -1 then
                 let reason = failure()
 
@@ -166,6 +167,79 @@ namespace Ghul.Internal is
 
             return Ghul.Result.OK[Output, Error](Output(exit_code, output() ?? "", error() ?? ""))
         si
+
+        // Runs the program in the host inbox's helper, so the caller's
+        // other tasks go on while it runs; where the host has no helper,
+        // on the calling thread, which waits for it.
+        @IF.wasm()
+        run_beside(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] static is
+            begin(file_name)
+
+            for argument in arguments do
+                add_argument(argument)
+            od
+
+            let (status, answer) = await HOST_OPERATION.wait(start())
+
+            if status < 0 then
+                return ran(file_name, run())
+            elif status == HOST_INBOX.FAILED then
+                let code = if answer.index_of('\n') >= 0 then answer.substring(0, answer.index_of('\n')) else answer fi
+
+                if code =~ "ENOENT" then
+                    return Ghul.Result.ERROR[Output, Error](Error.NOT_FOUND(file_name))
+                elif code =~ "EACCES" then
+                    return Ghul.Result.ERROR[Output, Error](Error.PERMISSION_DENIED(file_name))
+                fi
+
+                return Ghul.Result.ERROR[Output, Error](Error.OTHER("Could not start {file_name}"))
+            elif status != HOST_INBOX.DONE then
+                return Ghul.Result.ERROR[Output, Error](Error.OTHER(if answer.length > 0 then answer else "Could not run {file_name}" fi))
+            fi
+
+            let parts = answer.split(' ')
+            let handle = int.parse(parts[0])
+
+            try
+                let output = await _read_all(handle, 0)
+                let error = await _read_all(handle, 1)
+
+                return Ghul.Result.OK[Output, Error](Output(int.parse(parts[1]), output, error))
+            finally
+                release(handle)
+            yrt
+        si
+
+        // All of stream `stream` of finished program `handle`, 0 being its
+        // output and 1 its error, read a piece at a time.
+        @IF.wasm()
+        _read_all(handle: int, stream: int) -> Future[string] static is
+            let bytes = IO.Bytes()
+
+            do
+                let (status, answer) = await HOST_OPERATION.wait(read(handle, stream, 1024 * 1024))
+
+                if status != HOST_INBOX.DONE \/ answer.length == 0 then
+                    break
+                fi
+
+                bytes.put(HOST_INBOX.bytes_of(answer))
+            od
+
+            return Text.Encoding.utf8.get_string(bytes.take(bytes.count))
+        si
+
+        @IF.wasm()
+        @intrinsic("host.process_start")
+        start() -> int static
+
+        @IF.wasm()
+        @intrinsic("host.process_read")
+        read(handle: int, stream: int, max: int) -> int static
+
+        @IF.wasm()
+        @intrinsic("host.process_release")
+        release(handle: int) static
 
         // Starts the command `begin` and `add_argument` built, waits for it,
         // and answers its exit status, or -1 where it could not start, with

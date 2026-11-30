@@ -1,0 +1,13 @@
+// Process.run's output larger than one piece the host hands over, with a
+// character split across two pieces, and a program killed by a signal.
+use IO.Std.write_line
+
+entry() is
+    let large = Concurrency.run(Process.run("/bin/sh", ["-c", "awk 'BEGIN {{ for (i = 0; i < 1000000; i++) print \"é\" }}'; printf done >&2"]))!
+
+    write_line("large: {large.output.length} characters, {large.output.starts_with("é\né\n")} {large.output.ends_with("é\n")} [{large.error}] {large.exit_code}")
+
+    let killed = Concurrency.run(Process.run("/bin/sh", ["-c", "printf before; kill -9 $$"]))!
+
+    write_line("killed: [{killed.output}] {killed.exit_code}")
+si
