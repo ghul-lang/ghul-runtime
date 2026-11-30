@@ -7,7 +7,10 @@ namespace Concurrency is
     // thread's loop until a future completes. Called from code the loop is
     // already running, `run` goes on running the loop's other work while it
     // waits, so waits nest: the outer one returns only once the inner one
-    // has, even where what it waits for completed first.
+    // has, even where what it waits for completed first. Work queued after
+    // the future a run waits for has completed waits for the thread's next
+    // run; the program ends when its entry finishes, and whatever is still
+    // queued, waiting or running then is abandoned.
 
     /// Runs `body` on the calling thread's event loop until the future it
     /// answers completes, and answers that future's result, or throws what
@@ -80,6 +83,8 @@ namespace Concurrency is
 
     /// Lets `future` go on without anything waiting for it. Where it
     /// fails, the failure is written to standard error rather than lost.
+    /// The program ends when its entry finishes, whether or not `future`
+    /// has completed.
     ///
     /// - future: what to let go on
     detach(future: Future) is
@@ -148,18 +153,27 @@ namespace Concurrency is
 
     // The event loop on .NET: the synchronization context `run` installs
     // while it drives, so .NET resumes every await made on the thread
-    // through it, on the thread.
+    // through it, on the thread. Each thread has one, kept between runs as
+    // the source core targets keep their scheduler: work queued after the
+    // future a run waits for has completed waits for the thread's next run,
+    // and is abandoned if there is none, as at the end of the program.
     @IF.dotnet()
     class EVENT_LOOP: System.Threading.SynchronizationContext is
         _queue: System.Collections.Concurrent.BlockingCollection[() -> void]
+
+        _here: System.Threading.ThreadLocal[EVENT_LOOP] static
+
+        init() static is
+            _here = System.Threading.ThreadLocal[EVENT_LOOP](() => EVENT_LOOP())
+        si
 
         init() is
             _queue = System.Collections.Concurrent.BlockingCollection[() -> void]()
         si
 
-        // Runs `start` with a loop installed on the calling thread, and
-        // drives the loop until the future it answers completes. Where the
-        // thread's loop is already running, drives that one instead.
+        // Runs `start` with the thread's loop installed, and drives the loop
+        // until the future it answers completes. Where the thread's loop is
+        // already running, drives that one instead.
         drive(start: () -> Future) -> Future static is
             if let running: EVENT_LOOP = System.Threading.SynchronizationContext.current then
                 let future = start()
@@ -168,14 +182,13 @@ namespace Concurrency is
             fi
 
             let previous = System.Threading.SynchronizationContext.current
-            let loop = EVENT_LOOP()
+            let loop = _here.value
 
             System.Threading.SynchronizationContext.set_synchronization_context(loop)
 
             try
                 let future = start()
                 loop._pump_until(future)
-                loop._drain()
                 return future
             finally
                 System.Threading.SynchronizationContext.set_synchronization_context(previous)
@@ -191,17 +204,6 @@ namespace Concurrency is
 
             while !future.is_completed do
                 _queue.take()()
-            od
-        si
-
-        // Runs the work queued after the future completed, such as
-        // continuations of other futures it completed, before the loop is
-        // taken down, so it still runs on this thread.
-        _drain() is
-            let work: () -> void mut
-
-            while _queue.try_take(work ref) do
-                work()
             od
         si
     si
