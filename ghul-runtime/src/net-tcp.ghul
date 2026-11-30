@@ -305,6 +305,11 @@ namespace Net.Tcp is
         /// What is to be sent to the peer and has not been sent yet.
         output: IO.Bytes public
 
+        /// The longest line `receive_line` answers, in bytes, not counting
+        /// its line break: 1 MiB unless the program sets another. A longer
+        /// line answers `Error.LINE_TOO_LONG`.
+        max_line_length: int public
+
         _receiving: bool
         _sending: bool
         _closed: bool
@@ -329,6 +334,7 @@ namespace Net.Tcp is
             remote = NET_HOST.from_dotnet(socket.remote_end_point)
             input = IO.Bytes()
             output = IO.Bytes()
+            max_line_length = 1024 * 1024
         si
 
         @IF.llvm()
@@ -339,6 +345,7 @@ namespace Net.Tcp is
             remote = socket.remote
             input = IO.Bytes()
             output = IO.Bytes()
+            max_line_length = 1024 * 1024
         si
 
         @IF.wasm()
@@ -348,6 +355,7 @@ namespace Net.Tcp is
             remote = socket.remote
             input = IO.Bytes()
             output = IO.Bytes()
+            max_line_length = 1024 * 1024
         si
 
         /// The .NET socket the connection reads and writes. Reading or
@@ -432,10 +440,26 @@ namespace Net.Tcp is
         /// feed or carriage return and line feed. Once the peer has
         /// finished sending, answers what is left as a last line, and then
         /// null.
+        ///
+        /// A line longer than `max_line_length` answers
+        /// `Error.LINE_TOO_LONG`, and nothing more is received for it. What
+        /// arrived of the line stays in `input`, so each later call answers
+        /// the same error until the program takes it from there or closes
+        /// the connection.
         receive_line() -> Future[Result[string?, Error]] is
             do
-                if let line = input.take_line() then
-                    return Result.OK[string?, Error](line)
+                if let length = input.line_length() then
+                    if length > max_line_length then
+                        return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_line_length))
+                    fi
+
+                    return Result.OK[string?, Error](input.take_line())
+                fi
+
+                // With no line feed buffered, everything buffered is one
+                // line, less a carriage return that may yet end it.
+                if input.count - 1 > max_line_length then
+                    return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_line_length))
                 fi
 
                 let got = await receive()
@@ -445,6 +469,10 @@ namespace Net.Tcp is
                 fi
 
                 if got! == 0 then
+                    if input.count > max_line_length then
+                        return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_line_length))
+                    fi
+
                     return Result.OK[string?, Error](input.take_rest())
                 fi
             od

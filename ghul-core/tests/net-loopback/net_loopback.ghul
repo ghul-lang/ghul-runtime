@@ -50,6 +50,63 @@ pieces() -> Concurrency.Future is
     write_line("exact bytes: {three.count} {three[2]} then {(await server.receive_bytes(2)!)!.count}")
 si
 
+line_limit() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    server.max_line_length = 5
+
+    await client.send("12345\r\n12345\n")!
+    write_line("line limit: at the maximum: {await server.receive_line()!} {await server.receive_line()!}")
+
+    await client.send_line("123456")!
+    write_line("line limit: one over: {error_of(await server.receive_line())}")
+    write_line("line limit: again: {error_of(await server.receive_line())}, {server.input.count} bytes kept")
+    server.input.take(server.input.count)
+
+    await client.send("1234567")!
+    write_line("line limit: no line feed yet: {error_of(await server.receive_line())}")
+    server.input.take(server.input.count)
+
+    await client.send_line("after")!
+    write_line("line limit: next line: {await server.receive_line()!}")
+si
+
+long_lines() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    write_line("long lines: default maximum {server.max_line_length}")
+
+    let piece = repeat(97ub, 1000) |> ARRAY()
+    let receiving = server.receive_line()
+
+    for i in 0..300 do
+        await client.send(piece)!
+    od
+
+    await client.send_line("")!
+    write_line("long lines: in 300 pieces: {(await receiving!)?.length}")
+
+    let over = repeat(97ub, 1024 * 1024 + 2) |> ARRAY()
+
+    client.output.put(over)
+    let sending mut = client.flush()
+    write_line("long lines: over the default: {error_of(await server.receive_line())}")
+    await sending!
+    server.input.take(server.input.count)
+
+    server.max_line_length = 2 * 1024 * 1024
+
+    client.output.put(over)
+    client.output.put_line("")
+    sending = client.flush()
+    write_line("long lines: with a larger maximum: {(await server.receive_line()!)?.length}")
+    await sending!
+si
+
 end_of_sending() -> Concurrency.Future is
     let (server, client) = await pair()
     use server
@@ -213,6 +270,8 @@ si
 
 await each_way()
 await pieces()
+await line_limit()
+await long_lines()
 await end_of_sending()
 await by_name()
 await every_interface()

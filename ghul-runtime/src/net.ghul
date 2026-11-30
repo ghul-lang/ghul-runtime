@@ -118,6 +118,11 @@ namespace Net is
         /// was waiting on, or had closed it before the operation started.
         CLOSED
 
+        /// A line from the peer is longer than the connection's
+        /// `max_line_length`, which `maximum` gives. What arrived of it
+        /// stays in the connection's `input`.
+        LINE_TOO_LONG(maximum: int)
+
         /// Any other failure, in the system's words.
         OTHER(message: string)
     si
