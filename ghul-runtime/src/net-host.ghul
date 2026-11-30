@@ -1,0 +1,230 @@
+@@IF.wasm()
+
+// Sockets on wasm: the host's helper holds each one and runs every
+// operation on it, completing it through the host inbox, so a wait on a
+// socket lets the program's other tasks go on. Where the host has no
+// helper, which is anywhere but Node, every operation answers
+// UNSUPPORTED.
+namespace Ghul.Internal is
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Address = Net.Address
+    use Endpoint = Net.Endpoint
+    use Error = Net.Error
+
+    // A connection or a listener the host's helper holds, by its handle.
+    class HOST_SOCKET is
+        _handle: int
+
+        // This end of the socket: where a listener listens.
+        local: Endpoint public
+
+        // The peer's end; for a listener, the same as `local`.
+        remote: Endpoint public
+
+        init(handle: int, local: Endpoint, remote: Endpoint) is
+            _handle = handle
+            self.local = local
+            self.remote = remote
+        si
+
+        // A connection to `endpoint`.
+        connect(endpoint: Endpoint) -> Future[Result[HOST_SOCKET, Error]] static is
+            let (status, answer) = await HOST_NET.operation(HOST_NET.start_connect(endpoint.address.to_string(), endpoint.port))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[HOST_SOCKET, Error](HOST_NET.failure(status, answer, endpoint))
+            fi
+
+            return Result.OK[HOST_SOCKET, Error](HOST_NET.connection(answer))
+        si
+
+        // A listener at `endpoint`, on every interface of both versions
+        // where `dual` is set and `endpoint` is the version 6 any address.
+        listen(endpoint: Endpoint, dual: bool) -> Future[Result[HOST_SOCKET, Error]] static is
+            let (status, answer) = await HOST_NET.operation(HOST_NET.start_listen(endpoint.address.to_string(), endpoint.port, dual))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[HOST_SOCKET, Error](HOST_NET.failure(status, answer, endpoint))
+            fi
+
+            let parts = answer.split(' ')
+            let bound = Endpoint(Address.parse(parts[1]) ?? endpoint.address, int.parse(parts[2]))
+
+            return Result.OK[HOST_SOCKET, Error](HOST_SOCKET(int.parse(parts[0]), bound, bound))
+        si
+
+        // The next connection a peer makes to this listener.
+        accept() -> Future[Result[HOST_SOCKET, Error]] is
+            let (status, answer) = await HOST_NET.operation(HOST_NET.start_accept(_handle))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[HOST_SOCKET, Error](HOST_NET.failure(status, answer, local))
+            fi
+
+            return Result.OK[HOST_SOCKET, Error](HOST_NET.connection(answer))
+        si
+
+        // Up to `max` bytes from the peer; none once it has finished
+        // sending.
+        receive(max: int) -> Future[Result[ARRAY[ubyte], Error]] is
+            let (status, answer) = await HOST_NET.operation(HOST_NET.start_receive(_handle, max))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[ARRAY[ubyte], Error](HOST_NET.failure(status, answer, remote))
+            fi
+
+            return Result.OK[ARRAY[ubyte], Error](HOST_INBOX.bytes_of(answer))
+        si
+
+        // Sends `count` bytes of `bytes` from `index`.
+        send(bytes: ARRAY[ubyte], index: int, count: int) -> Future[Result[unit, Error]] is
+            let (status, answer) = await HOST_NET.operation(HOST_NET.start_send(_handle, HOST_INBOX.text_of(bytes, index, count)))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[unit, Error](HOST_NET.failure(status, answer, remote))
+            fi
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        // Tells the peer nothing more will be sent, once what was sent has
+        // gone.
+        close_sending() -> Future[Result[unit, Error]] is
+            let (status, answer) = await HOST_NET.operation(HOST_NET.start_close_sending(_handle))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[unit, Error](HOST_NET.failure(status, answer, remote))
+            fi
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        // Closes the socket: a wait on it answers that it is closed.
+        close() is
+            HOST_NET.close_handle(_handle)
+        si
+    si
+
+    // The host's socket operations, and what their answers mean.
+    class HOST_NET is
+        // Waits for host operation `id`, answering its status and bytes.
+        // Abandoning the wait cancels the operation. An id of -1, which a
+        // host with no helper answers, completes at once as unsupported.
+        operation(id: int) -> Future[(status: int, answer: string)] static is
+            if id < 0 then
+                return Future.from_result[(status: int, answer: string)]((-1, ""))
+            fi
+
+            let wait = WAIT[(status: int, answer: string)].start(() is HOST_INBOX.cancel(id) si)
+
+            HOST_INBOX.expect(id, (status: int, answer: string) is wait.complete((status, answer)) si)
+
+            return wait.future
+        si
+
+        // The connection the helper describes as its handle, then this
+        // end's address and port, then the peer's.
+        connection(answer: string) -> HOST_SOCKET static is
+            let parts = answer.split(' ')
+
+            return HOST_SOCKET(
+                int.parse(parts[0]),
+                Endpoint(Address.parse(parts[1]) ?? Address.ANY, int.parse(parts[2])),
+                Endpoint(Address.parse(parts[3]) ?? Address.ANY, int.parse(parts[4])))
+        si
+
+        // The addresses `host` names, looked up by the host.
+        resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static is
+            let (status, answer) = await operation(start_resolve(host))
+
+            if status != HOST_INBOX.DONE then
+                let (code, message) = _code(answer)
+
+                if status == HOST_INBOX.FAILED /\ (code =~ "ENOTFOUND" \/ code =~ "EAI_AGAIN" \/ code =~ "ENODATA") then
+                    return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                fi
+
+                return Result.ERROR[ARRAY[Address], Error](failure(status, answer, Endpoint(Address.ANY, 0)))
+            fi
+
+            let addresses = Collections.LIST[Address]()
+
+            for text in answer.split(' ') do
+                if let address = Address.parse(text) then
+                    addresses.add(address)
+                fi
+            od
+
+            if addresses.count == 0 then
+                return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+            fi
+
+            return Result.OK[ARRAY[Address], Error](addresses.to_array())
+        si
+
+        // What an operation that did not succeed answers at `endpoint`,
+        // from its status and the host's code and message, mapped as
+        // POSIX_NET maps errno on llvm.
+        failure(status: int, answer: string, endpoint: Endpoint) -> Error static is
+            if status < 0 then
+                return Error.UNSUPPORTED("a program running in a browser cannot open network connections")
+            elif status == HOST_INBOX.HOST_LOST then
+                return Error.OTHER(answer)
+            elif status == HOST_INBOX.CANCELLED then
+                return Error.CLOSED
+            fi
+
+            let (code, message) = _code(answer)
+
+            return
+                case code
+                when "ECONNREFUSED" then Error.REFUSED(endpoint)
+                when "ENETDOWN", "ENETUNREACH", "EHOSTUNREACH" then Error.UNREACHABLE(endpoint)
+                when "ETIMEDOUT" then Error.TIMED_OUT(endpoint)
+                when "EADDRINUSE", "EADDRNOTAVAIL" then Error.ADDRESS_IN_USE(endpoint)
+                when "EPERM", "EACCES" then Error.PERMISSION_DENIED(endpoint)
+                when "EPIPE", "ENETRESET", "ECONNABORTED", "ECONNRESET", "ENOTCONN" then Error.RESET
+                when "ECANCELED" then Error.CLOSED
+                else Error.OTHER(if message.length > 0 then message else code fi)
+                esac
+        si
+
+        // The host's code and message, which it answers on two lines.
+        _code(answer: string) -> (code: string, message: string) static is
+            let at = answer.index_of('\n')
+
+            if at < 0 then
+                return (answer, "")
+            fi
+
+            return (answer.substring(0, at), answer.substring(at + 1))
+        si
+
+        @intrinsic("host.net_connect")
+        start_connect(address: string, port: int) -> int static
+
+        @intrinsic("host.net_listen")
+        start_listen(address: string, port: int, dual: bool) -> int static
+
+        @intrinsic("host.net_accept")
+        start_accept(handle: int) -> int static
+
+        @intrinsic("host.net_receive")
+        start_receive(handle: int, max: int) -> int static
+
+        @intrinsic("host.net_send")
+        start_send(handle: int, bytes: string) -> int static
+
+        @intrinsic("host.net_close_sending")
+        start_close_sending(handle: int) -> int static
+
+        @intrinsic("host.net_close")
+        close_handle(handle: int) static
+
+        @intrinsic("host.net_resolve")
+        start_resolve(host: string) -> int static
+    si
+si

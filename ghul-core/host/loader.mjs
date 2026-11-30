@@ -261,6 +261,17 @@ export async function run(options = {}) {
         inbox_cancel: (id) => inbox.inbox_cancel(id),
         inbox_test: (kind, argument) => inbox.inbox_test(kind, argument),
 
+        // Sockets, run by the inbox's helper; each start answers the
+        // operation's id, or -1 where this host has no helper.
+        net_connect: (address, port) => inbox.start("net_connect", [address, port]),
+        net_listen: (address, port, dual) => inbox.start("net_listen", [address, port, dual !== 0 && dual !== false]),
+        net_accept: (handle) => inbox.start("net_accept", [handle]),
+        net_receive: (handle, max) => inbox.start("net_receive", [handle, max]),
+        net_send: (handle, bytes) => inbox.start("net_send", [handle, bytes]),
+        net_close_sending: (handle) => inbox.start("net_close_sending", [handle]),
+        net_close: (handle) => inbox.post("net_close", [handle]),
+        net_resolve: (host) => inbox.start("net_resolve", [host]),
+
         heap_bytes: (force) => heap_bytes(force),
 
         // The engine collects on its own schedule: there is nothing to tune.
@@ -1723,6 +1734,8 @@ function node_inbox() {
         // stdin_pump's helper gives.
         (async () => {
             const { workerData, parentPort } = await import("node:worker_threads");
+            const net = await import("node:net");
+            const dns = await import("node:dns");
 
             const view = new Int32Array(workerData.ring);
             const bytes = new Uint8Array(workerData.ring);
@@ -1872,7 +1885,254 @@ function node_inbox() {
                 test_stop() {
                     process.exit(0);
                 },
+
+                // Sockets, by handle: the program names a connection or a
+                // listener by the number its connect, listen or accept
+                // answered with. A connection is paused between receives,
+                // so what arrives waits in the kernel, and in chunks,
+                // until the program asks for it.
+                ...net_operations(),
             };
+
+
+            function net_operations() {
+                const connections = new Map();
+                const listeners = new Map();
+                let next_handle = 1;
+
+                // A version 4 address seen through a version 6 socket is
+                // answered as the version 4 one.
+                const unmap = (address) =>
+                    address === undefined ? "0.0.0.0" : address.startsWith("::ffff:") && address.includes(".") ? address.slice(7) : address;
+
+                // A failure is answered as its code and its message on two
+                // lines. This text is evaluated as the helper's source, so
+                // the line break is written as a character code rather than
+                // as an escape the enclosing template would also read.
+                const line_break = String.fromCharCode(10);
+                const failure = (error) => (error.code ?? "EOTHER") + line_break + (error.message ?? "");
+                const closed = "ECANCELED" + line_break + "the socket is closed";
+
+                // Answers the waiting receive, where there is one and
+                // something to answer it with.
+                const serve = (c) => {
+                    const waiter = c.waiter;
+
+                    if (waiter === null) return;
+
+                    if (c.chunks.length > 0) {
+                        const all = c.chunks.length === 1 ? c.chunks[0] : Buffer.concat(c.chunks);
+                        const taken = all.subarray(0, waiter.max);
+
+                        c.chunks = taken.length < all.length ? [all.subarray(taken.length)] : [];
+                        c.waiter = null;
+                        c.socket.pause();
+                        complete(waiter.id, DONE, new Uint8Array(taken));
+                    } else if (c.error !== null) {
+                        c.waiter = null;
+                        complete(waiter.id, FAILED, failure(c.error));
+                    } else if (c.ended) {
+                        c.waiter = null;
+                        complete(waiter.id, DONE, "");
+                    }
+                };
+
+                const adopt = (socket) => {
+                    const handle = next_handle++;
+                    const c = { socket, chunks: [], ended: false, error: null, waiter: null };
+
+                    socket.setNoDelay(true);
+                    socket.pause();
+                    socket.on("data", (chunk) => {
+                        c.chunks.push(chunk);
+                        socket.pause();
+                        serve(c);
+                    });
+                    socket.on("end", () => {
+                        c.ended = true;
+                        serve(c);
+                    });
+                    socket.on("error", (error) => {
+                        c.error = error;
+                        serve(c);
+                    });
+                    socket.on("close", () => {
+                        c.ended = true;
+                        serve(c);
+                    });
+
+                    connections.set(handle, c);
+
+                    return handle + " " + unmap(socket.localAddress) + " " + socket.localPort + " " + unmap(socket.remoteAddress) + " " + socket.remotePort;
+                };
+
+                return {
+                    net_connect(id, [address, port]) {
+                        const socket = net.connect({ host: address, port: Number(port), allowHalfOpen: true });
+                        const refused = (error) => complete(id, FAILED, failure(error));
+
+                        socket.once("error", refused);
+                        socket.once("connect", () => {
+                            socket.off("error", refused);
+                            complete(id, DONE, adopt(socket));
+                        });
+
+                        cancels.set(id, () => {
+                            socket.destroy();
+                            complete(id, CANCELLED, "");
+                        });
+                    },
+
+                    // dual listens on every interface, version 6 and
+                    // version 4, where the system has version 6, and on
+                    // every version 4 interface where it does not.
+                    net_listen(id, [address, port, dual]) {
+                        const handle = next_handle++;
+                        const l = { queue: [], waiters: [], server: null };
+
+                        const start = (host, v6_only) => {
+                            const server = net.createServer({ pauseOnConnect: true, allowHalfOpen: true }, (socket) => {
+                                if (l.waiters.length > 0) {
+                                    complete(l.waiters.shift(), DONE, adopt(socket));
+                                } else {
+                                    l.queue.push(socket);
+                                }
+                            });
+
+                            server.once("error", (error) => {
+                                if (dual && host !== "0.0.0.0" && error.code === "EAFNOSUPPORT") {
+                                    start("0.0.0.0", false);
+                                    return;
+                                }
+
+                                complete(id, FAILED, failure(error));
+                            });
+
+                            server.listen({ host, port: Number(port), ipv6Only: v6_only, exclusive: true }, () => {
+                                l.server = server;
+                                listeners.set(handle, l);
+
+                                const bound = server.address();
+
+                                complete(id, DONE, handle + " " + unmap(bound.address) + " " + bound.port);
+                            });
+                        };
+
+                        start(address, address.includes(":") && !dual);
+                    },
+
+                    net_accept(id, [handle]) {
+                        const l = listeners.get(Number(handle));
+
+                        if (l === undefined) {
+                            complete(id, FAILED, closed);
+                        } else if (l.queue.length > 0) {
+                            complete(id, DONE, adopt(l.queue.shift()));
+                        } else {
+                            l.waiters.push(id);
+
+                            cancels.set(id, () => {
+                                l.waiters = l.waiters.filter((waiting) => waiting !== id);
+                                complete(id, CANCELLED, "");
+                            });
+                        }
+                    },
+
+                    net_receive(id, [handle, max]) {
+                        const c = connections.get(Number(handle));
+
+                        if (c === undefined) {
+                            complete(id, FAILED, closed);
+                            return;
+                        }
+
+                        c.waiter = { id, max: Math.max(1, Number(max)) };
+                        serve(c);
+
+                        if (c.waiter !== null) {
+                            c.socket.resume();
+
+                            cancels.set(id, () => {
+                                c.waiter = null;
+                                c.socket.pause();
+                                complete(id, CANCELLED, "");
+                            });
+                        }
+                    },
+
+                    net_send(id, [handle, text]) {
+                        const c = connections.get(Number(handle));
+
+                        if (c === undefined) {
+                            complete(id, FAILED, closed);
+                            return;
+                        }
+
+                        const data = Buffer.from(text, "latin1");
+
+                        c.socket.write(data, (error) => {
+                            if (error) {
+                                complete(id, FAILED, failure(error));
+                            } else {
+                                complete(id, DONE, String(data.length));
+                            }
+                        });
+                    },
+
+                    net_close_sending(id, [handle]) {
+                        const c = connections.get(Number(handle));
+
+                        if (c === undefined) {
+                            complete(id, FAILED, closed);
+                            return;
+                        }
+
+                        c.socket.end(() => complete(id, DONE, ""));
+                    },
+
+                    // Closes a connection or a listener: a wait on it
+                    // answers that it is closed. Nothing completes.
+                    net_close(_, [handle]) {
+                        const key = Number(handle);
+                        const c = connections.get(key);
+
+                        if (c !== undefined) {
+                            connections.delete(key);
+                            c.socket.destroy();
+
+                            if (c.waiter !== null) {
+                                const waiter = c.waiter;
+
+                                c.waiter = null;
+                                complete(waiter.id, FAILED, closed);
+                            }
+                        }
+
+                        const l = listeners.get(key);
+
+                        if (l !== undefined) {
+                            listeners.delete(key);
+                            l.server.close();
+
+                            for (const socket of l.queue) socket.destroy();
+
+                            for (const waiting of l.waiters) complete(waiting, FAILED, closed);
+
+                            l.waiters = [];
+                        }
+                    },
+
+                    net_resolve(id, [host]) {
+                        dns.lookup(host, { all: true }, (error, found) => {
+                            if (error) {
+                                complete(id, FAILED, failure(error));
+                            } else {
+                                complete(id, DONE, found.map((f) => unmap(f.address)).join(" "));
+                            }
+                        });
+                    },
+                };
+            }
 
             parentPort.on("message", (message) => {
                 if (message.cancel !== undefined) {
@@ -2047,8 +2307,16 @@ function node_inbox() {
         return -1;
     };
 
+    // Sends operation `op` with `args` where nothing answers it.
+    const post = (op, args) => {
+        if (worker !== null && !lost) {
+            worker.postMessage({ id: 0, op, args });
+        }
+    };
+
     return {
         start,
+        post,
         inbox_wait,
         inbox_take,
         inbox_status: () => taken_status,
@@ -2068,6 +2336,7 @@ function node_inbox() {
 // helper yet, so every operation is refused, and a wait is a sleep.
 const no_inbox = {
     start: () => -1,
+    post: () => {},
     inbox_wait: (milliseconds) => {
         if (milliseconds > 0) {
             sleep_in_page(milliseconds);

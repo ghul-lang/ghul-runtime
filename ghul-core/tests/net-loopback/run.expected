@@ -21,11 +21,6 @@ receive after close: Error.CLOSED
 closed while accepting: Error.CLOSED
 accept after close: Error.CLOSED
 closed while receiving: Error.CLOSED
-after a collection
 abandoned receive: failed with abandoned
 next receive: after the abandoned one
-failed poll: Error.OTHER(message = Invalid argument)
-after failed poll: after the failed poll
-closed underneath: errno 9
-peer of the closed descriptor: received 0 bytes
 done

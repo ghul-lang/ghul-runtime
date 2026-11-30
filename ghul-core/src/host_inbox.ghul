@@ -77,6 +77,34 @@ namespace Ghul.Internal is
             _cancel(id)
         si
 
+        // The bytes `text` carries across the host boundary, one for each
+        // code unit.
+        bytes_of(text: string) -> ARRAY[ubyte] static is
+            let bytes = Ghul._array_new[ubyte](text.length)
+            let i mut = 0
+
+            while i < text.length do
+                Ghul._array_set(bytes, i, ubyte(int(text[i])))
+                i = i + 1
+            od
+
+            return bytes
+        si
+
+        // `count` bytes of `bytes` from `index` as text to cross the host
+        // boundary, one code unit for each.
+        text_of(bytes: ARRAY[ubyte], index: int, count: int) -> string static is
+            let units = Ghul._array_new[char](count)
+            let i mut = 0
+
+            while i < count do
+                Ghul._array_set(units, i, cast char(cast int(bytes[index + i])))
+                i = i + 1
+            od
+
+            return string(units)
+        si
+
         /// Tests only: starts the host's test operation `kind` with
         /// `argument`, and answers its id and a future of the status and
         /// bytes it completes with. The id is -1, and the future completes
