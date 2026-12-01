@@ -210,11 +210,14 @@
            Condition="'$(GhulUnderscoreAccess)' != '' AND '$(GhulUnderscoreAccess)' != 'private' AND '$(GhulUnderscoreAccess)' != 'protected' AND '$(GhulUnderscoreAccess)' != 'legacy'"
            Text="GhulUnderscoreAccess must be private, protected or legacy, but is '$(GhulUnderscoreAccess)'." />
 
+    <Warning Code="GHUL1005"
+             Condition="'$(GhulGlobalNamespace)' != ''"
+             Text="GhulGlobalNamespace has no effect: definitions outside any namespace are always global. Remove it." />
+
     <PropertyGroup>
       <VersionParameter Condition="'$(Version)'!=''">--version "$(Version)"</VersionParameter>
       <TargetFrameworkParameter Condition="'$(TargetFramework)'!=''">--target-framework "$(TargetFramework)"</TargetFrameworkParameter>
       <DebugParameter Condition="'$(DebugType)' != '' AND '$(DebugType.ToLower())' != 'none' AND '$(DebugSymbols)' != 'false'">--debug</DebugParameter>
-      <GlobalNamespaceParameter Condition="'$(GhulGlobalNamespace)' != '' AND '$(GhulGlobalNamespace.ToLower())' == 'true'">--global-namespace</GlobalNamespaceParameter>
       <GhulCompiler Condition="'$(GhulCompiler)'==''">dotnet ghul-compiler</GhulCompiler>
       <LibraryParameter Condition="'$(GhulLibrary)' == 'true' OR ('$(GhulLibrary)' == '' AND '$(_GhulOutputKind)' == 'library')">--library</LibraryParameter>
       <UnderscoreAccessParameter Condition="'$(GhulUnderscoreAccess)' != ''">--underscore-access $(GhulUnderscoreAccess)</UnderscoreAccessParameter>
@@ -223,7 +226,7 @@
       <WarnAsErrorParameter Condition="'$(GhulWarnAsError)' != ''">--warn-as-error "$(GhulWarnAsError.Replace(';', ','))"</WarnAsErrorParameter>
       <WarnAsHintParameter Condition="'$(GhulWarnAsHint)' != ''">--warn-as-hint "$(GhulWarnAsHint.Replace(';', ','))"</WarnAsHintParameter>
       <WarnAsInfoParameter Condition="'$(GhulWarnAsInfo)' != ''">--warn-as-info "$(GhulWarnAsInfo.Replace(';', ','))"</WarnAsInfoParameter>
-      <_GhulResolvedOptions>$(VersionParameter) $(TargetFrameworkParameter) $(DebugParameter) $(LibraryParameter) $(GlobalNamespaceParameter) $(UnderscoreAccessParameter) $(DefaultUsesParameter) $(NoWarnParameter) $(WarnAsErrorParameter) $(WarnAsHintParameter) $(WarnAsInfoParameter) $(GhulOptions) @(GhulOptions -> '%(Identity)', '%20')</_GhulResolvedOptions>
+      <_GhulResolvedOptions>$(VersionParameter) $(TargetFrameworkParameter) $(DebugParameter) $(LibraryParameter) $(UnderscoreAccessParameter) $(DefaultUsesParameter) $(NoWarnParameter) $(WarnAsErrorParameter) $(WarnAsHintParameter) $(WarnAsInfoParameter) $(GhulOptions) @(GhulOptions -> '%(Identity)', '%20')</_GhulResolvedOptions>
     </PropertyGroup>
   </Target>
 
@@ -293,7 +296,6 @@
       <_GhulResponseLine Include="$(TargetFrameworkParameter)" Condition="'$(TargetFrameworkParameter)' != ''" />
       <_GhulResponseLine Include="$(DebugParameter)" Condition="'$(DebugParameter)' != ''" />
       <_GhulResponseLine Include="$(LibraryParameter)" Condition="'$(LibraryParameter)' != ''" />
-      <_GhulResponseLine Include="$(GlobalNamespaceParameter)" Condition="'$(GlobalNamespaceParameter)' != ''" />
       <_GhulResponseLine Include="$(UnderscoreAccessParameter)" Condition="'$(UnderscoreAccessParameter)' != ''" />
       <_GhulResponseLine Include="$(NoWarnParameter)" Condition="'$(NoWarnParameter)' != ''" />
       <_GhulResponseLine Include="$(WarnAsErrorParameter)" Condition="'$(WarnAsErrorParameter)' != ''" />
