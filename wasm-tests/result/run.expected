@@ -8,3 +8,6 @@ doubled: 14
 bare: 4
 case: 4
 destructured: 4
+threaded: 10 -1
+converted: -1
+loud: DIVIDE BY ZERO
