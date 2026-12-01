@@ -71,8 +71,19 @@ entry() is
         write_line("destructured: {v}")
     fi
 
-    // `~>` does not compose with Result: a union value is a present
-    // reference, so the whole Result threads as the operand (parse(s) ~>
-    // double() hands double a Result[int, string] and is a type error).
-    // ERROR propagation needs map/and_then-style combinators instead.
+    // &|> threads the OK field into a call and carries an ERROR along;
+    // ||> threads the ERROR field, and ?? gives the field or a fallback
+    write_line("threaded: {good &|> twice() ?? -1} {bad &|> twice() ?? -1}")
+    write_line("converted: {bad ||> length() &|> twice() ?? -1}")
+
+    let shout = bad ||> loud()
+    if let failure: Result.ERROR = shout then
+        write_line("loud: {failure.error}")
+    fi
 si
+
+twice(n: int) -> int => n * 2
+
+length(s: string) -> int => s.length
+
+loud(s: string) -> string => s.to_upper_invariant()
