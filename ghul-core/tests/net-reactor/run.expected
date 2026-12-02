@@ -1,0 +1,6 @@
+after a collection
+failed poll: Error.OTHER(message = Invalid argument)
+after failed poll: after the failed poll
+closed underneath: errno 9
+peer of the closed descriptor: received 0 bytes
+done

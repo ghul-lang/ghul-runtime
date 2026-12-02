@@ -177,6 +177,7 @@ export async function run(options = {}) {
     const input_files = Object.entries(options.files ?? {}).map(([path, content]) => [path, file_bytes(content)]);
     const files = (options.file_system ?? (options.files === undefined && options.onfile === undefined)) && is_node ? node_files() : no_files;
     const processes = is_node ? node_processes() : no_processes;
+    const inbox = is_node ? node_inbox() : no_inbox;
 
     const started = performance.now();
 
@@ -251,6 +252,33 @@ export async function run(options = {}) {
 
         stdin_pending: () => (flush_stdout(), pump.pending()),
         stdin_wait: (ms) => (flush_stdout(), pump.wait(ms)),
+
+        // What the program waits on stays visible while it waits.
+        inbox_wait: (ms) => (flush_stdout(), inbox.inbox_wait(ms)),
+        inbox_take: () => inbox.inbox_take(),
+        inbox_status: () => inbox.inbox_status(),
+        inbox_bytes: () => inbox.inbox_bytes(),
+        inbox_cancel: (id) => inbox.inbox_cancel(id),
+        inbox_test: (kind, argument) => inbox.inbox_test(kind, argument),
+
+        // Sockets, run by the inbox's helper; each start answers the
+        // operation's id, or -1 where this host has no helper.
+        net_connect: (address, port) => inbox.start("net_connect", [address, port]),
+        net_listen: (address, port, dual) => inbox.start("net_listen", [address, port, dual !== 0 && dual !== false]),
+        net_accept: (handle) => inbox.start("net_accept", [handle]),
+        net_receive: (handle, max) => inbox.start("net_receive", [handle, max]),
+        net_send: (handle, bytes) => inbox.start("net_send", [handle, bytes]),
+        net_close_sending: (handle) => inbox.start("net_close_sending", [handle]),
+        net_close: (handle) => inbox.post("net_close", [handle]),
+        net_resolve: (host) => inbox.start("net_resolve", [host]),
+
+        // Runs the program process_begin and process_add_argument named
+        // in the inbox's helper, answering the operation's id, or -1
+        // where this host has no helper; its output and error are then
+        // read a piece at a time, and released.
+        process_start: () => inbox.start("process_run", processes.command()),
+        process_read: (handle, stream, max) => inbox.start("process_read", [handle, stream, max]),
+        process_release: (handle) => inbox.post("process_release", [handle]),
 
         heap_bytes: (force) => heap_bytes(force),
 
@@ -1489,7 +1517,7 @@ function node_processes() {
             result = node_child_process.spawnSync(file, args, { stdio: ["inherit", "pipe", "pipe"], maxBuffer: 1 << 30 });
 
             if (result.error !== undefined) {
-                failure = result.error.code === "ENOENT" ? 1 : 2;
+                failure = result.error.code === "ENOENT" ? 1 : result.error.code === "EACCES" ? 3 : 2;
                 return -1;
             }
 
@@ -1499,6 +1527,10 @@ function node_processes() {
 
             return result.status;
         },
+
+        // The program and arguments process_begin and
+        // process_add_argument named, for the inbox's helper to run.
+        command: () => [file, args.slice()],
 
         process_failure: () => failure,
         process_output: () => result?.stdout?.toString("utf8") ?? null,
@@ -1522,6 +1554,7 @@ function node_processes() {
 const no_processes = {
     process_begin: () => {},
     process_add_argument: () => {},
+    command: () => ["", []],
     process_run: () => -1,
     process_failure: () => 2,
     process_output: () => null,
@@ -1652,6 +1685,772 @@ function node_stdin(readSync) {
 
     return pull;
 }
+
+// The host inbox: how the operations a program starts complete while the
+// program is still inside its one call. A helper worker runs each
+// operation and writes its completion into a ring in shared memory; the
+// program takes completions from the ring whenever it would otherwise
+// wait, and waits on the ring with Atomics.wait.
+//
+// The ring is a byte stream between two offsets, as stdin_pump's is: each
+// entry is a twelve-byte head (the operation's id, its status, and the
+// length of its bytes, each a little-endian u32) and then the bytes,
+// copied in up to two pieces where it crosses the end. The helper is the
+// only writer and the program the only reader. USED is the bytes in the
+// ring and COUNT the entries; WAKE is the cell the program sleeps on and
+// the helper bumps after each entry; ROOM is the cell the helper sleeps on
+// while the ring is full and the program bumps each time it takes one;
+// HEART is bumped by the helper on a timer.
+//
+// The helper is started on the first operation and unref'd, so it never
+// holds the process open: operations still running when the program ends
+// are abandoned. A helper that stops beating is lost: the events that
+// would report it never reach a thread inside a wasm call, so the program
+// checks the heart while it waits, and fails every operation outstanding
+// when the heart has been still for HEART_TIMEOUT_MS.
+function node_inbox() {
+    const RING_BYTES = 4 * 1024 * 1024;
+    const HEADER = 64;
+    const DATA = RING_BYTES - HEADER;
+    const ENTRY_HEAD = 12;
+    const MAX_ENTRY = 1024 * 1024;
+    const WRITE = 0;
+    const READ = 1;
+    const USED = 2;
+    const COUNT = 3;
+    const WAKE = 4;
+    const ROOM = 5;
+    const HEART = 6;
+    const HEART_TIMEOUT_MS = 5000;
+    const SLICE_MS = 100;
+
+    const LOST = 3;
+    const LOST_TEXT = "the host's helper stopped answering";
+
+    let worker = null;
+    let view = null;
+    let bytes = null;
+
+    let next_id = 1;
+    const outstanding = new Set();
+    let lost = false;
+    const lost_completions = [];
+
+    let heart = 0;
+    let heart_at = 0;
+
+    let taken_status = 0;
+    let taken_bytes = "";
+
+    const worker_source = `
+        // An async IIFE importing what it needs, for the reason
+        // stdin_pump's helper gives.
+        (async () => {
+            const { workerData, parentPort } = await import("node:worker_threads");
+            const net = await import("node:net");
+            const dns = await import("node:dns");
+            const child_process = await import("node:child_process");
+            const os = await import("node:os");
+
+            const view = new Int32Array(workerData.ring);
+            const bytes = new Uint8Array(workerData.ring);
+            const HEADER = ${HEADER};
+            const DATA = ${DATA};
+            const ENTRY_HEAD = ${ENTRY_HEAD};
+            const MAX_ENTRY = ${MAX_ENTRY};
+            const WRITE = ${WRITE};
+            const USED = ${USED};
+            const COUNT = ${COUNT};
+            const WAKE = ${WAKE};
+            const ROOM = ${ROOM};
+            const HEART = ${HEART};
+
+            const DONE = 0;
+            const FAILED = 1;
+            const CANCELLED = 2;
+
+            const encoder = new TextEncoder();
+
+            setInterval(() => Atomics.add(view, HEART, 1), 500);
+
+            const put = (at, piece) => {
+                const first = Math.min(piece.length, DATA - at);
+
+                bytes.set(piece.subarray(0, first), HEADER + at);
+
+                if (first < piece.length) {
+                    bytes.set(piece.subarray(first), HEADER);
+                }
+
+                return (at + piece.length) % DATA;
+            };
+
+            // Completions the ring had no room for yet, in order.
+            const backlog = [];
+            let flushing = false;
+
+            const flush = () => {
+                while (backlog.length > 0) {
+                    const [id, status, data] = backlog[0];
+                    const size = ENTRY_HEAD + data.length;
+
+                    if (DATA - Atomics.load(view, USED) < size) {
+                        if (!flushing) {
+                            flushing = true;
+
+                            const wait = () => {
+                                const seen = Atomics.load(view, ROOM);
+
+                                if (DATA - Atomics.load(view, USED) >= size) {
+                                    flushing = false;
+                                    flush();
+                                    return;
+                                }
+
+                                const waiting = Atomics.waitAsync(view, ROOM, seen, 50);
+
+                                if (waiting.async) {
+                                    waiting.value.then(wait);
+                                } else {
+                                    setTimeout(wait, 0);
+                                }
+                            };
+
+                            wait();
+                        }
+
+                        return;
+                    }
+
+                    backlog.shift();
+
+                    const head = new Uint8Array(ENTRY_HEAD);
+                    const head_view = new DataView(head.buffer);
+
+                    head_view.setUint32(0, id, true);
+                    head_view.setUint32(4, status, true);
+                    head_view.setUint32(8, data.length, true);
+
+                    let at = Atomics.load(view, WRITE);
+
+                    at = put(at, head);
+                    at = put(at, data);
+
+                    Atomics.store(view, WRITE, at);
+                    Atomics.add(view, USED, size);
+                    Atomics.add(view, COUNT, 1);
+                    Atomics.add(view, WAKE, 1);
+                    Atomics.notify(view, WAKE);
+                }
+            };
+
+            // Whatever an operation answers with is bytes: a string is taken
+            // as latin1, one byte for each code unit.
+            const as_bytes = (data) => {
+                if (data instanceof Uint8Array) return data;
+
+                const text = String(data ?? "");
+                const out = new Uint8Array(text.length);
+
+                for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 255;
+
+                return out;
+            };
+
+            const cancels = new Map();
+
+            const complete = (id, status, data) => {
+                cancels.delete(id);
+
+                let payload = as_bytes(data);
+
+                if (payload.length > MAX_ENTRY) {
+                    status = FAILED;
+                    payload = as_bytes("ETOOBIG");
+                }
+
+                backlog.push([id, status, payload]);
+                flush();
+            };
+
+            // The operations, by name: each is given its id, its arguments
+            // and complete, and may register how to cancel it.
+            const operations = {
+                test_timer(id, [milliseconds]) {
+                    const timer = setTimeout(() => complete(id, DONE, "after " + milliseconds), Number(milliseconds));
+
+                    cancels.set(id, () => {
+                        clearTimeout(timer);
+                        complete(id, CANCELLED, "");
+                    });
+                },
+
+                test_fail(id, [code]) {
+                    complete(id, FAILED, code);
+                },
+
+                test_bytes(id, [count]) {
+                    const data = new Uint8Array(Number(count));
+
+                    for (let i = 0; i < data.length; i++) data[i] = i & 255;
+
+                    complete(id, DONE, data);
+                },
+
+                test_stop() {
+                    process.exit(0);
+                },
+
+                // Sockets, by handle: the program names a connection or a
+                // listener by the number its connect, listen or accept
+                // answered with. A connection is paused between receives,
+                // so what arrives waits in the kernel, and in chunks,
+                // until the program asks for it.
+                ...net_operations(),
+
+                ...process_operations(),
+            };
+
+
+            // A failure is answered as its code and its message on two
+            // lines. This text is evaluated as the helper's source, so the
+            // line break is written as a character code rather than as an
+            // escape the enclosing template would also read.
+            function two_lines(first, second) {
+                return first + String.fromCharCode(10) + second;
+            }
+
+            function failure_answer(error) {
+                return two_lines(error.code ?? "EOTHER", error.message ?? "");
+            }
+
+            // Programs the program runs, by handle: each is run with this
+            // process's standard input, and what it writes to its output
+            // and error is held until the program has read it all, a
+            // piece at a time, and released it.
+            function process_operations() {
+                const finished = new Map();
+                let next_handle = 1;
+
+                return {
+                    process_run(id, [file, args]) {
+                        const output = [];
+                        const error = [];
+                        let settled = false;
+                        let child;
+
+                        const settle = (status, data) => {
+                            if (!settled) {
+                                settled = true;
+                                complete(id, status, data);
+                            }
+                        };
+
+                        try {
+                            child = child_process.spawn(file, args, { stdio: [0, "pipe", "pipe"] });
+                        } catch (failure) {
+                            settle(FAILED, failure_answer(failure));
+                            return;
+                        }
+
+                        child.stdout.on("data", (chunk) => output.push(chunk));
+                        child.stderr.on("data", (chunk) => error.push(chunk));
+                        child.once("error", (failure) => settle(FAILED, failure_answer(failure)));
+                        child.once("close", (code, signal) => {
+                            // A run already answered, as failed or
+                            // cancelled, gave the program no handle to
+                            // read or release its output by.
+                            if (settled) {
+                                return;
+                            }
+
+                            const handle = next_handle++;
+                            const status = code ?? 128 + (os.constants.signals[signal] ?? 0);
+
+                            finished.set(handle, { streams: [Buffer.concat(output), Buffer.concat(error)], read: [0, 0] });
+                            settle(DONE, handle + " " + status);
+                        });
+
+                        cancels.set(id, () => {
+                            child.kill();
+                            settle(CANCELLED, "");
+                        });
+                    },
+
+                    // Up to max bytes more of stream 0, the output, or 1,
+                    // the error; none once all of it has been read.
+                    process_read(id, [handle, stream, max]) {
+                        const held = finished.get(Number(handle));
+
+                        if (held === undefined) {
+                            complete(id, DONE, "");
+                            return;
+                        }
+
+                        const which = Number(stream);
+                        const from = held.read[which];
+                        const piece = held.streams[which].subarray(from, from + Math.max(1, Number(max)));
+
+                        held.read[which] = from + piece.length;
+                        complete(id, DONE, new Uint8Array(piece));
+                    },
+
+                    process_release(_, [handle]) {
+                        finished.delete(Number(handle));
+                    },
+                };
+            }
+
+            function net_operations() {
+                const connections = new Map();
+                const listeners = new Map();
+                let next_handle = 1;
+
+                // A version 4 address seen through a version 6 socket is
+                // answered as the version 4 one.
+                const unmap = (address) =>
+                    address === undefined ? "0.0.0.0" : address.startsWith("::ffff:") && address.includes(".") ? address.slice(7) : address;
+
+                const failure = failure_answer;
+                const closed = two_lines("ECANCELED", "the socket is closed");
+
+                // Answers the waiting receive, where there is one and
+                // something to answer it with.
+                const serve = (c) => {
+                    const waiter = c.waiter;
+
+                    if (waiter === null) return;
+
+                    if (c.chunks.length > 0) {
+                        const all = c.chunks.length === 1 ? c.chunks[0] : Buffer.concat(c.chunks);
+                        const taken = all.subarray(0, waiter.max);
+
+                        c.chunks = taken.length < all.length ? [all.subarray(taken.length)] : [];
+                        c.waiter = null;
+                        c.socket.pause();
+                        complete(waiter.id, DONE, new Uint8Array(taken));
+                    } else if (c.error !== null) {
+                        c.waiter = null;
+                        complete(waiter.id, FAILED, failure(c.error));
+                    } else if (c.ended) {
+                        c.waiter = null;
+                        complete(waiter.id, DONE, "");
+                    }
+                };
+
+                const adopt = (socket) => {
+                    const handle = next_handle++;
+                    const c = { socket, chunks: [], ended: false, error: null, waiter: null };
+
+                    socket.setNoDelay(true);
+                    socket.pause();
+                    socket.on("data", (chunk) => {
+                        c.chunks.push(chunk);
+                        socket.pause();
+                        serve(c);
+                    });
+                    socket.on("end", () => {
+                        c.ended = true;
+                        serve(c);
+                    });
+                    socket.on("error", (error) => {
+                        c.error = error;
+                        serve(c);
+                    });
+                    socket.on("close", () => {
+                        c.ended = true;
+                        serve(c);
+                    });
+
+                    connections.set(handle, c);
+
+                    return handle + " " + unmap(socket.localAddress) + " " + socket.localPort + " " + unmap(socket.remoteAddress) + " " + socket.remotePort;
+                };
+
+                return {
+                    net_connect(id, [address, port]) {
+                        const socket = net.connect({ host: address, port: Number(port), allowHalfOpen: true });
+                        const refused = (error) => complete(id, FAILED, failure(error));
+
+                        socket.once("error", refused);
+                        socket.once("connect", () => {
+                            socket.off("error", refused);
+                            complete(id, DONE, adopt(socket));
+                        });
+
+                        cancels.set(id, () => {
+                            socket.destroy();
+                            complete(id, CANCELLED, "");
+                        });
+                    },
+
+                    // dual listens on every interface, version 6 and
+                    // version 4, where the system has version 6, and on
+                    // every version 4 interface where it does not.
+                    net_listen(id, [address, port, dual]) {
+                        const handle = next_handle++;
+                        const l = { queue: [], waiters: [], server: null };
+
+                        const start = (host, v6_only) => {
+                            const server = net.createServer({ pauseOnConnect: true, allowHalfOpen: true }, (socket) => {
+                                if (l.waiters.length > 0) {
+                                    complete(l.waiters.shift(), DONE, adopt(socket));
+                                } else {
+                                    l.queue.push(socket);
+                                }
+                            });
+
+                            server.once("error", (error) => {
+                                if (dual && host !== "0.0.0.0" && error.code === "EAFNOSUPPORT") {
+                                    start("0.0.0.0", false);
+                                    return;
+                                }
+
+                                complete(id, FAILED, failure(error));
+                            });
+
+                            server.listen({ host, port: Number(port), ipv6Only: v6_only, exclusive: true }, () => {
+                                l.server = server;
+                                listeners.set(handle, l);
+
+                                const bound = server.address();
+
+                                complete(id, DONE, handle + " " + unmap(bound.address) + " " + bound.port);
+                            });
+                        };
+
+                        start(address, address.includes(":") && !dual);
+                    },
+
+                    net_accept(id, [handle]) {
+                        const l = listeners.get(Number(handle));
+
+                        if (l === undefined) {
+                            complete(id, FAILED, closed);
+                        } else if (l.queue.length > 0) {
+                            complete(id, DONE, adopt(l.queue.shift()));
+                        } else {
+                            l.waiters.push(id);
+
+                            cancels.set(id, () => {
+                                l.waiters = l.waiters.filter((waiting) => waiting !== id);
+                                complete(id, CANCELLED, "");
+                            });
+                        }
+                    },
+
+                    net_receive(id, [handle, max]) {
+                        const c = connections.get(Number(handle));
+
+                        if (c === undefined) {
+                            complete(id, FAILED, closed);
+                            return;
+                        }
+
+                        c.waiter = { id, max: Math.max(1, Number(max)) };
+                        serve(c);
+
+                        if (c.waiter !== null) {
+                            c.socket.resume();
+
+                            cancels.set(id, () => {
+                                c.waiter = null;
+                                c.socket.pause();
+                                complete(id, CANCELLED, "");
+                            });
+                        }
+                    },
+
+                    net_send(id, [handle, text]) {
+                        const c = connections.get(Number(handle));
+
+                        if (c === undefined) {
+                            complete(id, FAILED, closed);
+                            return;
+                        }
+
+                        const data = Buffer.from(text, "latin1");
+
+                        c.socket.write(data, (error) => {
+                            if (error) {
+                                complete(id, FAILED, failure(error));
+                            } else {
+                                complete(id, DONE, String(data.length));
+                            }
+                        });
+                    },
+
+                    net_close_sending(id, [handle]) {
+                        const c = connections.get(Number(handle));
+
+                        if (c === undefined) {
+                            complete(id, FAILED, closed);
+                            return;
+                        }
+
+                        c.socket.end(() => complete(id, DONE, ""));
+                    },
+
+                    // Closes a connection or a listener: a wait on it
+                    // answers that it is closed. Nothing completes.
+                    net_close(_, [handle]) {
+                        const key = Number(handle);
+                        const c = connections.get(key);
+
+                        if (c !== undefined) {
+                            connections.delete(key);
+                            c.socket.destroy();
+
+                            if (c.waiter !== null) {
+                                const waiter = c.waiter;
+
+                                c.waiter = null;
+                                complete(waiter.id, FAILED, closed);
+                            }
+                        }
+
+                        const l = listeners.get(key);
+
+                        if (l !== undefined) {
+                            listeners.delete(key);
+                            l.server.close();
+
+                            for (const socket of l.queue) socket.destroy();
+
+                            for (const waiting of l.waiters) complete(waiting, FAILED, closed);
+
+                            l.waiters = [];
+                        }
+                    },
+
+                    net_resolve(id, [host]) {
+                        dns.lookup(host, { all: true }, (error, found) => {
+                            if (error) {
+                                complete(id, FAILED, failure(error));
+                            } else {
+                                complete(id, DONE, found.map((f) => unmap(f.address)).join(" "));
+                            }
+                        });
+                    },
+                };
+            }
+
+            parentPort.on("message", (message) => {
+                if (message.cancel !== undefined) {
+                    cancels.get(message.cancel)?.();
+                    return;
+                }
+
+                const operation = operations[message.op];
+
+                if (operation === undefined) {
+                    complete(message.id, FAILED, "EUNKNOWNOP");
+                    return;
+                }
+
+                try {
+                    operation(message.id, message.args);
+                } catch (error) {
+                    complete(message.id, FAILED, error.code ?? error.message);
+                }
+            });
+        })();
+    `;
+
+    const start_helper = () => {
+        const ring = new SharedArrayBuffer(RING_BYTES);
+
+        view = new Int32Array(ring);
+        bytes = new Uint8Array(ring);
+
+        worker = new node_worker_threads.Worker(worker_source, {
+            eval: true,
+            workerData: { ring },
+        });
+
+        worker.unref();
+        heart_at = Date.now();
+    };
+
+    // Whether the helper is still beating; once it is not, every
+    // operation outstanding fails as lost.
+    const check_heart = () => {
+        const now = Date.now();
+        const beat = Atomics.load(view, HEART);
+
+        if (beat !== heart) {
+            heart = beat;
+            heart_at = now;
+            return;
+        }
+
+        if (now - heart_at > HEART_TIMEOUT_MS && outstanding.size > 0) {
+            lost = true;
+
+            for (const id of outstanding) {
+                lost_completions.push(id);
+            }
+
+            outstanding.clear();
+        }
+    };
+
+    const waiting = () => lost_completions.length + (view === null ? 0 : Atomics.load(view, COUNT));
+
+    // Copies `length` bytes out of the ring from `at`, joining the two
+    // pieces where they cross the end.
+    const read = (at, length) => {
+        const first = Math.min(length, DATA - at);
+
+        if (first === length) {
+            return bytes.slice(HEADER + at, HEADER + at + length);
+        }
+
+        const out = new Uint8Array(length);
+
+        out.set(bytes.subarray(HEADER + at, HEADER + DATA), 0);
+        out.set(bytes.subarray(HEADER, HEADER + length - first), first);
+
+        return out;
+    };
+
+    // Starts operation `op` with `args` and answers its id. Once the
+    // helper is lost, an operation started fails as lost at once.
+    const start = (op, args) => {
+        const id = next_id;
+
+        next_id = next_id >= 0x7fffffff ? 1 : next_id + 1;
+
+        if (lost) {
+            lost_completions.push(id);
+            return id;
+        }
+
+        if (worker === null) {
+            start_helper();
+        }
+
+        outstanding.add(id);
+        worker.postMessage({ id, op, args });
+
+        return id;
+    };
+
+    // Waits up to `milliseconds`, or without limit where it is negative,
+    // until a completion is waiting, and answers how many are.
+    const inbox_wait = (milliseconds) => {
+        if (waiting() > 0) {
+            return waiting();
+        }
+
+        if (view === null) {
+            if (milliseconds > 0) {
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+            }
+
+            return 0;
+        }
+
+        const deadline = milliseconds < 0 ? Infinity : Date.now() + milliseconds;
+
+        for (;;) {
+            const seen = Atomics.load(view, WAKE);
+
+            if (waiting() > 0) {
+                return waiting();
+            }
+
+            const left = deadline - Date.now();
+
+            if (left <= 0) {
+                return 0;
+            }
+
+            Atomics.wait(view, WAKE, seen, Math.min(left, SLICE_MS));
+            check_heart();
+        }
+    };
+
+    // Takes the next completion, answering its id, or -1 where none is
+    // waiting; its status and bytes stay readable until the next take.
+    const inbox_take = () => {
+        if (lost_completions.length > 0) {
+            taken_status = LOST;
+            taken_bytes = LOST_TEXT;
+
+            return lost_completions.shift();
+        }
+
+        while (view !== null && Atomics.load(view, COUNT) > 0) {
+            const at = Atomics.load(view, READ);
+            const head = new DataView(read(at, ENTRY_HEAD).buffer);
+            const id = head.getUint32(0, true);
+            const length = head.getUint32(8, true);
+            const status = head.getUint32(4, true);
+            const data = byte_text(read((at + ENTRY_HEAD) % DATA, length));
+
+            Atomics.store(view, READ, (at + ENTRY_HEAD + length) % DATA);
+            Atomics.sub(view, USED, ENTRY_HEAD + length);
+            Atomics.sub(view, COUNT, 1);
+            Atomics.add(view, ROOM, 1);
+            Atomics.notify(view, ROOM);
+
+            // A completion that arrives after the helper was found lost
+            // has already been answered.
+            if (outstanding.delete(id)) {
+                taken_status = status;
+                taken_bytes = data;
+
+                return id;
+            }
+        }
+
+        return -1;
+    };
+
+    // Sends operation `op` with `args` where nothing answers it.
+    const post = (op, args) => {
+        if (worker !== null && !lost) {
+            worker.postMessage({ id: 0, op, args });
+        }
+    };
+
+    return {
+        start,
+        post,
+        inbox_wait,
+        inbox_take,
+        inbox_status: () => taken_status,
+        inbox_bytes: () => taken_bytes,
+
+        inbox_cancel(id) {
+            if (worker !== null && outstanding.has(id)) {
+                worker.postMessage({ cancel: id });
+            }
+        },
+
+        inbox_test: (kind, argument) => start("test_" + kind, [String(argument)]),
+    };
+}
+
+// The host inbox where operations cannot run: a page or a Worker has no
+// helper yet, so every operation is refused, and a wait is a sleep.
+const no_inbox = {
+    start: () => -1,
+    post: () => {},
+    inbox_wait: (milliseconds) => {
+        if (milliseconds > 0) {
+            sleep_in_page(milliseconds);
+        }
+
+        return 0;
+    },
+    inbox_take: () => -1,
+    inbox_status: () => 0,
+    inbox_bytes: () => "",
+    inbox_cancel: () => {},
+    inbox_test: () => -1,
+};
 
 async function load(module) {
     if (module instanceof ArrayBuffer || ArrayBuffer.isView(module)) {

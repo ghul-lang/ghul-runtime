@@ -15,8 +15,8 @@ entry() is
     try
         throw overflow
     catch e: Ghul.OverflowException
-        let _ = e.message
+        e.message
     catch e: Ghul.InvalidCastException
-        let _ = e.message
+        e.message
     yrt
 si

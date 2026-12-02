@@ -4,7 +4,13 @@ namespace Concurrency is
     // Every thread runs its asynchronous code on its own event loop: work
     // queued on the loop runs one piece at a time, and code resumed after an
     // await resumes on the thread that awaited. `run` drives the calling
-    // thread's loop until a future completes.
+    // thread's loop until a future completes. Called from code the loop is
+    // already running, `run` goes on running the loop's other work while it
+    // waits, so waits nest: the outer one returns only once the inner one
+    // has, even where what it waits for completed first. Work queued after
+    // the future a run waits for has completed waits for the thread's next
+    // run; the program ends when its entry finishes, and whatever is still
+    // queued, waiting or running then is abandoned.
 
     /// Runs `body` on the calling thread's event loop until the future it
     /// answers completes, and answers that future's result, or throws what
@@ -25,15 +31,93 @@ namespace Concurrency is
         future.get_awaiter().get_result()
     si
 
+    /// Drives the calling thread's event loop until `future` completes, and
+    /// answers its result, or throws what it threw.
+    ///
+    /// - future: what to wait for
+    run[T](future: Future[T]) -> T is
+        let _ = EVENT_LOOP.drive(() => future)
+        return _result(future)
+    si
+
+    /// Drives the calling thread's event loop until `future` completes, or
+    /// throws what it threw.
+    ///
+    /// - future: what to wait for
+    run(future: Future) is
+        let _ = EVENT_LOOP.drive(() => future)
+        future.get_awaiter().get_result()
+    si
+
     /// A future that completes once `milliseconds` have passed.
     ///
     /// - milliseconds: how long to wait
-    sleep(milliseconds: int) -> Future => Future.delay(milliseconds)
+    @IF.dotnet()
+    sleep(milliseconds: int) -> Future =>
+        // Abandoned, a delay stops through its token.
+        Future.delay(milliseconds, Ghul.Internal.WAIT.start(_ is si).token)
+
+    /// A future that completes once `milliseconds` have passed.
+    ///
+    /// - milliseconds: how long to wait
+    @IF.source_core()
+    sleep(milliseconds: int) -> Future is
+        let delay = Future.delay(milliseconds)
+
+        // Abandoned on the thread that slept, the delay leaves its clock,
+        // so the thread no longer waits for it.
+        Ghul.Internal.WAIT.start((reason: Ghul.Exception) is
+            if SCHEDULER.cancel_delay(delay.state) then
+                delay.state.try_fail(reason)
+            fi
+        si)
+
+        return delay
+    si
 
     /// A future that completes once the thread's event loop has run the
     /// other work already queued on it.
     pause() -> Future is
         await Future.yield()
+    si
+
+    /// Lets `future` go on without anything waiting for it. Where it
+    /// fails, the failure is written to standard error rather than lost.
+    /// The program ends when its entry finishes, whether or not `future`
+    /// has completed.
+    ///
+    /// - future: what to let go on
+    detach(future: Future) is
+        let _ = _report_failure(future)
+    si
+
+    /// Lets `future` go on without anything waiting for it. Where it
+    /// fails or answers an error, that is written to standard error rather
+    /// than lost.
+    ///
+    /// - future: what to let go on
+    detach[T, E](future: Future[Ghul.Result[T, E]]) is
+        let _ = _report_error(future)
+    si
+
+    _report_failure(future: Future) -> Future is
+        try
+            await future
+        catch e: Ghul.Exception
+            IO.Std.error.write_line("a detached future failed: {e.message}")
+        yrt
+    si
+
+    _report_error[T, E](future: Future[Ghul.Result[T, E]]) -> Future is
+        try
+            let result = await future
+
+            if let failed: Ghul.Result.ERROR[T, E] = result then
+                IO.Std.error.write_line("a detached future answered an error: {failed.error}")
+            fi
+        catch e: Ghul.Exception
+            IO.Std.error.write_line("a detached future failed: {e.message}")
+        yrt
     si
 
     /// Starts `body` on a thread of its own, running on that thread's
@@ -69,24 +153,36 @@ namespace Concurrency is
 
     // The event loop on .NET: the synchronization context `run` installs
     // while it drives, so .NET resumes every await made on the thread
-    // through it, on the thread.
+    // through it, on the thread. Each thread has one, kept between runs as
+    // the source core targets keep their scheduler: work queued after the
+    // future a run waits for has completed waits for the thread's next run,
+    // and is abandoned if there is none, as at the end of the program.
     @IF.dotnet()
     class EVENT_LOOP: System.Threading.SynchronizationContext is
         _queue: System.Collections.Concurrent.BlockingCollection[() -> void]
+
+        _here: System.Threading.ThreadLocal[EVENT_LOOP] static
+
+        init() static is
+            _here = System.Threading.ThreadLocal[EVENT_LOOP](() => EVENT_LOOP())
+        si
 
         init() is
             _queue = System.Collections.Concurrent.BlockingCollection[() -> void]()
         si
 
-        // Runs `start` with a loop installed on the calling thread, and
-        // drives the loop until the future it answers completes.
+        // Runs `start` with the thread's loop installed, and drives the loop
+        // until the future it answers completes. Where the thread's loop is
+        // already running, drives that one instead.
         drive(start: () -> Future) -> Future static is
             if let running: EVENT_LOOP = System.Threading.SynchronizationContext.current then
-                throw Ghul.InvalidOperationException("run was called from code its own thread's event loop is running")
+                let future = start()
+                running._pump_until(future)
+                return future
             fi
 
             let previous = System.Threading.SynchronizationContext.current
-            let loop = EVENT_LOOP()
+            let loop = _here.value
 
             System.Threading.SynchronizationContext.set_synchronization_context(loop)
 
@@ -108,14 +204,6 @@ namespace Concurrency is
 
             while !future.is_completed do
                 _queue.take()()
-            od
-
-            // Work queued after the future completed, such as continuations
-            // of other futures it completed, still runs on this thread.
-            let work: () -> void mut
-
-            while _queue.try_take(work ref) do
-                work()
             od
         si
     si

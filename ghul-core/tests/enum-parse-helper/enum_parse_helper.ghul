@@ -1,4 +1,4 @@
-// The helper the compiler calls for System.Enum.parse and try_parse, with
+// The helper the compiler calls for Ghul.Enum.parse and try_parse, with
 // the members of an enum PUSH = 1, HALT = 2, JUMP = 4, against what .NET's
 // Enum.Parse gives for the same text: names, a comma list of them, numbers
 // whether or not a member has them, white space, case, and each failure.

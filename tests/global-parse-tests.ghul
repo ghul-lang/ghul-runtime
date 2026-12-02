@@ -55,7 +55,7 @@ namespace Tests is
                 fail("expected 21")
             fi
 
-            are_equal(42, ("21" |> parse[int]() ~> doubled())!)
+            are_equal(42, ("21" |> parse[int]() &|> doubled())!)
         si
     si
 si

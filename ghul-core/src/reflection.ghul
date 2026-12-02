@@ -431,8 +431,7 @@ namespace Ghul.Reflection is
     si
 si
 
-namespace System is
-    use Ghul.Type
+namespace Ghul is
     use Ghul.Internal.TYPE_DESCRIPTIONS
 
     /// The base of the classes a declaration carries as attributes.
@@ -535,15 +534,6 @@ namespace System is
 
             throw Ghul.ArgumentException("{value} is not a member of {enum_type.full_name}")
         si
-    si
-
-    /// Reflection over `Nullable[T]`, the optional of a value type.
-    class Nullable is
-        /// `T` where `type` is the optional of the value type `T`, and null
-        /// for any other type.
-        ///
-        /// - type: the type to look at
-        get_underlying_type(type: Type) -> Type? static => TYPE_DESCRIPTIONS.of(type).nullable_underlying
     si
 si
 

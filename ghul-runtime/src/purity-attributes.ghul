@@ -1,6 +1,5 @@
 @@IF.dotnet()
 namespace Ghul.Internal is
-    use System
 
     // Marker attribute emitted by the compiler on a ghūl function
     // declared `pure` — the function has no caller-observable side

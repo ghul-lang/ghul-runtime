@@ -76,10 +76,8 @@ catch e: Ghul.InvalidOperationException
     write_line("unlock: {e.message}")
 yrt
 
-// Thread names this library's type; Tasks.Thread stays reachable by its
-// full name.
+// Thread names this library's type.
 let named: Thread[int] = start(() => 1)
-Tasks.Thread.sleep(1)
 write_line("named {named.join()}")
 
 // A thread with a small stack still runs.

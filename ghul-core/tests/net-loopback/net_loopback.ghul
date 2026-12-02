@@ -1,0 +1,285 @@
+use default
+use Net
+
+// Connections on the loopback, on ports the system chooses; no other
+// host is reached.
+
+pair() -> Concurrency.Future[(Tcp.Connection, Tcp.Connection)] is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let accepted = listener.accept()
+    let client = await Tcp.connect(listener.endpoint)!
+
+    return (await accepted!, client)
+si
+
+error_of[T](result: Ghul.Result[T, Net.Error]) -> string =>
+    if let failed: Ghul.Result.ERROR[T, Net.Error] = result then "{failed.error}" else "succeeded" fi
+
+each_way() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    await client.send_line("hello")!
+    write_line("each way: {await server.receive_line()!}")
+    await server.send_line("héllo back")!
+    write_line("each way: {await client.receive_line()!}")
+    write_line("ends: {client.remote =~ server.local} {server.remote =~ client.local} {server.remote.address}")
+si
+
+pieces() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    await client.send("hel")!
+    await client.send("lo\r\nwor")!
+    await client.send(Text.Encoding.utf8.get_bytes("ld é"))!
+    await client.send_line("")!
+
+    write_line("pieces: {await server.receive_line()!} / {await server.receive_line()!}")
+
+    let encoded = Text.Encoding.utf8.get_bytes("é\n")
+    await client.send([encoded[0]])!
+    await Concurrency.sleep(20)
+    await client.send([encoded[1], encoded[2]])!
+    write_line("split character: {await server.receive_line()!}")
+
+    await client.send([1ub, 2ub, 3ub, 4ub, 5ub])!
+    let three = (await server.receive_bytes(3)!)!
+    write_line("exact bytes: {three.count} {three[2]} then {(await server.receive_bytes(2)!)!.count}")
+si
+
+line_limit() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    server.max_line_length = 5
+
+    await client.send("12345\r\n12345\n")!
+    write_line("line limit: at the maximum: {await server.receive_line()!} {await server.receive_line()!}")
+
+    await client.send_line("123456")!
+    write_line("line limit: one over: {error_of(await server.receive_line())}")
+    write_line("line limit: again: {error_of(await server.receive_line())}, {server.input.count} bytes kept")
+    server.input.take(server.input.count)
+
+    await client.send("1234567")!
+    write_line("line limit: no line feed yet: {error_of(await server.receive_line())}")
+    server.input.take(server.input.count)
+
+    await client.send_line("after")!
+    write_line("line limit: next line: {await server.receive_line()!}")
+si
+
+long_lines() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    write_line("long lines: default maximum {server.max_line_length}")
+
+    let piece = repeat(97ub, 1000) |> ARRAY()
+    let receiving = server.receive_line()
+
+    for i in 0..300 do
+        await client.send(piece)!
+    od
+
+    await client.send_line("")!
+    write_line("long lines: in 300 pieces: {(await receiving!)?.length}")
+
+    let over = repeat(97ub, 1024 * 1024 + 2) |> ARRAY()
+
+    client.output.put(over)
+    let sending mut = client.flush()
+    write_line("long lines: over the default: {error_of(await server.receive_line())}")
+    await sending!
+    server.input.take(server.input.count)
+
+    server.max_line_length = 2 * 1024 * 1024
+
+    client.output.put(over)
+    client.output.put_line("")
+    sending = client.flush()
+    write_line("long lines: with a larger maximum: {(await server.receive_line()!)?.length}")
+    await sending!
+si
+
+end_of_sending() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    client.output.put("last line, with no break")
+    await client.close_sending()!
+
+    write_line("end: {await server.receive_line()!}")
+    write_line("end: {await server.receive_line()! ?? "(null)"} {(await server.receive_bytes(1)!)? } {await server.receive()!}")
+
+    await server.send_line("still open this way")!
+    write_line("end: {await client.receive_line()!}")
+si
+
+by_name() -> Concurrency.Future is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let accepted = listener.accept()
+    let client = use await Tcp.connect("localhost", listener.endpoint.port)!
+    let server = use await accepted!
+
+    await client.send_line("by name")!
+    write_line("{await server.receive_line()!}")
+si
+
+every_interface() -> Concurrency.Future is
+    let listener = use await Tcp.listen(0)!
+    let port = listener.endpoint.port
+
+    let accepted = listener.accept()
+    let client = use await Tcp.connect(Endpoint(Address.LOOPBACK, port))!
+    let server = use await accepted!
+
+    write_line("every interface: connected over version 4, seen from {server.remote.address}")
+
+    // Where the machine has no version 6, ::1 is unreachable; where it
+    // has, the listener answers there too.
+    let attempt = await Tcp.connect(Endpoint(Address.LOOPBACK_V6, port))
+
+    if let failed: Ghul.Result.ERROR[Tcp.Connection, Net.Error] = attempt then
+        write_line("every interface: version 6 answered or absent: {failed.error =~ Net.Error.UNREACHABLE(Endpoint(Address.LOOPBACK_V6, port))}")
+    else
+        let six = use attempt!
+        let six_server = use await listener.accept()!
+
+        write_line("every interface: version 6 answered or absent: {six_server.remote.address =~ Address.LOOPBACK_V6}")
+    fi
+si
+
+two_peers() -> Concurrency.Future is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+
+    echo() -> Concurrency.Future is
+        let peer = use await listener.accept()!
+
+        while let line = await peer.receive_line()! do
+            await peer.send_line("echo {line}")!
+        od
+    si
+
+    let first_server = echo()
+    let second_server = echo()
+
+    let first = use await Tcp.connect(listener.endpoint)!
+    let second = use await Tcp.connect(listener.endpoint)!
+
+    await second.send_line("two")!
+    await first.send_line("one")!
+
+    write_line("two peers: {await first.receive_line()!}, {await second.receive_line()!}")
+
+    await first.close_sending()!
+    await second.close_sending()!
+    await first_server
+    await second_server
+si
+
+failures() -> Concurrency.Future is
+    let closed = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let endpoint = closed.endpoint
+    closed.close()
+
+    let refused = error_of(await Tcp.connect(endpoint))
+    write_line("refused: {refused =~ "{Net.Error.REFUSED(endpoint)}"}")
+
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let in_use = error_of(await Tcp.listen(listener.endpoint))
+    write_line("in use: {in_use =~ "{Net.Error.ADDRESS_IN_USE(listener.endpoint)}"}")
+
+    // .invalid is reserved never to resolve
+    write_line("not found: {error_of(await Tcp.connect("no-such-host.invalid", 80))}")
+si
+
+misuse() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+
+    let waiting = server.receive()
+
+    try
+        await server.receive()!
+        write_line("second receive: allowed")
+    catch e: Ghul.InvalidOperationException
+        write_line("second receive: {e.message}")
+    yrt
+
+    await client.send_line("unblock")!
+    write_line("first receive: {await waiting!}")
+
+    client.close()
+
+    write_line("send after close: {error_of(await client.send_line("too late"))}")
+    write_line("receive after close: {error_of(await client.receive_line())}")
+si
+
+closed_while_accepting() -> Concurrency.Future is
+    let listener = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let accepting = listener.accept()
+
+    await Concurrency.sleep(20)
+    listener.close()
+
+    write_line("closed while accepting: {error_of(await accepting)}")
+    write_line("accept after close: {error_of(await listener.accept())}")
+si
+
+closed_while_receiving() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use client
+
+    let receiving = server.receive()
+
+    await Concurrency.sleep(20)
+    server.close()
+
+    write_line("closed while receiving: {error_of(await receiving)}")
+si
+
+abandoned() -> Concurrency.Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    Ghul.Internal.WAIT.record_for_testing()
+    let waiting = server.receive()
+    let waits = Ghul.Internal.WAIT.recorded_for_testing
+    let reason = Ghul.InvalidOperationException("abandoned")
+
+    waits[waits.count - 1].abandon(reason)
+
+    try
+        await waiting!
+        write_line("abandoned receive: completed")
+    catch e: Ghul.InvalidOperationException
+        write_line("abandoned receive: failed with {e.message}")
+    yrt
+
+    await client.send_line("after the abandoned one")!
+    write_line("next receive: {await server.receive_line()!}")
+si
+
+await each_way()
+await pieces()
+await line_limit()
+await long_lines()
+await end_of_sending()
+await by_name()
+await every_interface()
+await two_peers()
+await failures()
+await misuse()
+await closed_while_accepting()
+await closed_while_receiving()
+await abandoned()
+
+write_line("done")

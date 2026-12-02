@@ -1,0 +1,56 @@
+// Concurrency.Future.run on llvm starts its work at once on a thread of its
+// own, whatever the calling thread does next: work it is never asked for,
+// while the caller busy-loops, blocks or is itself a detached task, still
+// runs. The task it gives completes on the calling thread with the result,
+// or with what the work threw.
+
+use default
+use Concurrency.AtomicBool
+use Concurrency.Future
+use Concurrency.Semaphore
+
+// Spins until `flag` is set or five seconds pass, answering whether it was
+// set: the caller never awaits, so its own queued work never runs.
+seen_while_busy(flag: AtomicBool) -> bool is
+    let watch = Time.Stopwatch.start_new()
+
+    while !flag.load() /\ watch.elapsed_milliseconds < 5000L do
+    od
+
+    flag.load()
+si
+
+let busy = AtomicBool(false)
+let _ = Future.run(() is busy.store(true) si)
+write_line("ran while the caller was busy: {seen_while_busy(busy)}")
+
+let gate = Semaphore(0)
+let _ = Future.run(() is gate.release() si)
+gate.lock()
+write_line("released the caller blocked in a synchronous wait")
+
+let inner = AtomicBool(false)
+
+outer() -> Future is
+    let _ = Future.run(() is inner.store(true) si)
+    await Concurrency.pause()
+si
+
+Concurrency.detach(outer())
+write_line("ran from a detached task: {seen_while_busy(inner)}")
+
+write_line("result {await Future.run(() => 6 * 7)}")
+
+let thrown = Ghul.InvalidOperationException("boom")
+
+try
+    await Future.run(() is throw thrown si)
+catch e: Ghul.InvalidOperationException
+    write_line("the task threw what the work threw: {e == thrown}")
+yrt
+
+try
+    let _ = await Future.run(() -> int => throw thrown)
+catch e: Ghul.InvalidOperationException
+    write_line("and with a result: {e == thrown}")
+yrt

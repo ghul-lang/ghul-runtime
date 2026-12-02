@@ -1,0 +1,7 @@
+use default
+
+// The program ends with its last statement, while a detached sleep has
+// most of a minute still to run.
+
+Concurrency.detach(Concurrency.sleep(60000))
+write_line("end")

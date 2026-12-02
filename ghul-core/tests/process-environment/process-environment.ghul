@@ -1,0 +1,3 @@
+use IO.Std.write_line
+
+write_line("{Ghul.environment()["GHUL_CORE_TEST_UNSET"] ?? "unset"}")

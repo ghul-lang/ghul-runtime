@@ -1,0 +1,7 @@
+[b 0 after 100, c 0 after 200, a 0 after 300]
+overlapped: true
+[sleep 100, host 0 after 200]
+run: 0
+failed: true ECONNREFUSED
+cancelled: true
+large: true

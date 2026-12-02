@@ -1,0 +1,18 @@
+namespace Ghul.Reflection is
+    /// `T` where `type` is an optional of `T`: the `T?` of a value type, or
+    /// a `Ghul.MAYBE[T]`. Null for a type that is not optional.
+    ///
+    /// - type: the type to look at
+    optional_underlying_type(type: Ghul.Type) -> Ghul.Type? =>
+        Ghul.Internal.OPTIONAL_REFLECTION.value_type_underlying(type) ?? Ghul.MAYBE[object].underlying_type(type)
+si
+
+namespace Ghul.Internal is
+    class OPTIONAL_REFLECTION is
+        @IF.dotnet()
+        value_type_underlying(type: Ghul.Type) -> Ghul.Type? static => System.Nullable.get_underlying_type(type)
+
+        @IF.not.dotnet()
+        value_type_underlying(type: Ghul.Type) -> Ghul.Type? static => TYPE_DESCRIPTIONS.of(type).nullable_underlying
+    si
+si

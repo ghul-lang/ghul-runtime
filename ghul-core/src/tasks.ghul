@@ -2,11 +2,6 @@ namespace Concurrency is
     use Collections.LIST
     use Collections.QUEUE
 
-    use System.Runtime.CompilerServices.AsyncMethodBuilder
-    use System.Runtime.CompilerServices.IAsyncStateMachine
-    use System.Runtime.CompilerServices.INotifyCompletion
-    use System.Runtime.CompilerServices.ICriticalNotifyCompletion
-
     // Tasks run by the thread that started them. Nothing runs
     // concurrently on one thread: a continuation is queued when what it
     // waits for completes, and the queue is run by whatever waits for a
@@ -156,9 +151,31 @@ namespace Concurrency is
         /// What an `await` reads to let queued work run before carrying on.
         `yield() -> YIELD_AWAITABLE static => YIELD_AWAITABLE()
 
-        /// A task that runs `action` when queued work next runs.
+        /// A task that runs `action`. On llvm it runs at once on a thread
+        /// of its own, as .NET runs it on a pool thread; the task completes
+        /// on the calling thread when its queued work next runs. On wasm,
+        /// which runs one thread, `action` runs on the calling thread when
+        /// its queued work next runs, so it waits for that thread to await.
         ///
         /// - action: what to run
+        @IF.llvm()
+        run(action: () -> void) -> Future static is
+            let task = Future()
+            let thread = Thread(action, RUN_STACK_SIZE)
+
+            thread.get_awaiter().on_completed(() is
+                try
+                    thread.join()
+                    task.state.complete()
+                catch e: Ghul.Exception
+                    task.state.fail(e)
+                yrt
+            si)
+
+            return task
+        si
+
+        @IF.wasm()
         run(action: () -> void) -> Future static is
             let task = Future()
 
@@ -174,10 +191,31 @@ namespace Concurrency is
             return task
         si
 
-        /// A task whose result is what `function` answers when queued work
-        /// next runs.
+        /// A task whose result is what `function` answers. On llvm it runs
+        /// at once on a thread of its own, as .NET runs it on a pool
+        /// thread; the task completes on the calling thread when its queued
+        /// work next runs. On wasm, which runs one thread, `function` runs
+        /// on the calling thread when its queued work next runs, so it
+        /// waits for that thread to await.
         ///
         /// - function: what to run
+        @IF.llvm()
+        run[T](function: () -> T) -> Future[T] static is
+            let task = Future[T]()
+            let thread = Thread[T](function, RUN_STACK_SIZE)
+
+            thread.get_awaiter().on_completed(() is
+                try
+                    task.set_result(thread.join())
+                catch e: Ghul.Exception
+                    task.state.fail(e)
+                yrt
+            si)
+
+            return task
+        si
+
+        @IF.wasm()
         run[T](function: () -> T) -> Future[T] static is
             let task = Future[T]()
 
@@ -191,6 +229,11 @@ namespace Concurrency is
 
             return task
         si
+
+        // The stack size, in bytes, of the thread `run` starts on llvm: the
+        // size of a thread-pool thread's stack on .NET.
+        @IF.llvm()
+        RUN_STACK_SIZE: int static => 1536 * 1024
 
         /// A task that completes once all of `tasks` complete. It throws what
         /// the first of them that threw threw.
@@ -567,7 +610,7 @@ namespace Concurrency is
     si
 
     /// What `await` reads a `Future` through.
-    class TASK_AWAITER: ICriticalNotifyCompletion is
+    class TASK_AWAITER: CriticalNotifyCompletion is
         _task: Future
 
         /// - task: the task awaited
@@ -601,7 +644,7 @@ namespace Concurrency is
     si
 
     /// What `await` reads a `Future[T]` through.
-    class TASK_AWAITER[T]: ICriticalNotifyCompletion is
+    class TASK_AWAITER[T]: CriticalNotifyCompletion is
         _task: Future[T]
 
         /// - task: the task awaited
@@ -639,7 +682,7 @@ namespace Concurrency is
     /// What `await Future.yield()` reads: it never completes at once, so the
     /// awaiting function carries on only once queued work ahead of it has
     /// run.
-    class YIELD_AWAITABLE: ICriticalNotifyCompletion is
+    class YIELD_AWAITABLE: CriticalNotifyCompletion is
         init() is si
 
         /// The awaitable itself.
@@ -680,7 +723,7 @@ namespace Concurrency is
         /// Runs the function until it first suspends.
         ///
         /// - state_machine: the function's state machine
-        start[S: IAsyncStateMachine](state_machine: S ref) is
+        start[S: AsyncStateMachine](state_machine: S ref) is
             state_machine!.move_next()
         si
 
@@ -702,13 +745,13 @@ namespace Concurrency is
         /// Has nothing to keep: the state machine is an object already.
         ///
         /// - state_machine: ignored
-        set_state_machine(state_machine: IAsyncStateMachine) is si
+        set_state_machine(state_machine: AsyncStateMachine) is si
 
         /// Resumes the function once `awaiter` completes.
         ///
         /// - awaiter: what the function waits for
         /// - state_machine: the function's state machine
-        await_on_completed[A: INotifyCompletion, S: IAsyncStateMachine](awaiter: A ref, state_machine: S ref) is
+        await_on_completed[A: NotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
             awaiter!.on_completed(() is machine.move_next() si)
@@ -718,7 +761,7 @@ namespace Concurrency is
         ///
         /// - awaiter: what the function waits for
         /// - state_machine: the function's state machine
-        await_unsafe_on_completed[A: ICriticalNotifyCompletion, S: IAsyncStateMachine](awaiter: A ref, state_machine: S ref) is
+        await_unsafe_on_completed[A: CriticalNotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
             awaiter!.unsafe_on_completed(() is machine.move_next() si)
@@ -739,7 +782,7 @@ namespace Concurrency is
         /// Runs the function until it first suspends.
         ///
         /// - state_machine: the function's state machine
-        start[S: IAsyncStateMachine](state_machine: S ref) is
+        start[S: AsyncStateMachine](state_machine: S ref) is
             state_machine!.move_next()
         si
 
@@ -763,13 +806,13 @@ namespace Concurrency is
         /// Has nothing to keep: the state machine is an object already.
         ///
         /// - state_machine: ignored
-        set_state_machine(state_machine: IAsyncStateMachine) is si
+        set_state_machine(state_machine: AsyncStateMachine) is si
 
         /// Resumes the function once `awaiter` completes.
         ///
         /// - awaiter: what the function waits for
         /// - state_machine: the function's state machine
-        await_on_completed[A: INotifyCompletion, S: IAsyncStateMachine](awaiter: A ref, state_machine: S ref) is
+        await_on_completed[A: NotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
             awaiter!.on_completed(() is machine.move_next() si)
@@ -779,7 +822,7 @@ namespace Concurrency is
         ///
         /// - awaiter: what the function waits for
         /// - state_machine: the function's state machine
-        await_unsafe_on_completed[A: ICriticalNotifyCompletion, S: IAsyncStateMachine](awaiter: A ref, state_machine: S ref) is
+        await_unsafe_on_completed[A: CriticalNotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
             awaiter!.unsafe_on_completed(() is machine.move_next() si)
@@ -789,7 +832,8 @@ namespace Concurrency is
     // A thread's queue of work, and the delays waiting on the clock: each
     // thread runs its own tasks. On llvm, work another thread hands this
     // one arrives in its inbox, which it has once it first waits on
-    // another thread.
+    // another thread. On wasm, what the host completes arrives
+    // through the host's inbox.
     class SCHEDULER is
         LIVE_CHECK_MILLISECONDS: long static => 50L
 
@@ -831,7 +875,24 @@ namespace Concurrency is
         /// - milliseconds: how long to wait
         /// - state: what completes
         after(milliseconds: int, state: TASK_STATE) static is
-            _here._timers.add((System.Environment.tick_count64 + cast long(milliseconds), state))
+            _here._timers.add((Time.monotonic_ms() + cast long(milliseconds), state))
+        si
+
+        /// Takes `state` off the calling thread's clock, answering whether
+        /// it was waiting there.
+        ///
+        /// - state: what `after` was to complete
+        cancel_delay(state: TASK_STATE) -> bool static is
+            let timers = _here._timers
+
+            for i in 0..timers.count do
+                if timers[i].state == state then
+                    timers.remove_at(i)
+                    return true
+                fi
+            od
+
+            return false
         si
 
         /// The calling thread's inbox, made the first time, counting one
@@ -898,14 +959,14 @@ namespace Concurrency is
             if _ready.count == 0 /\ _inbox? then
                 if _timers.count > 0 then
                     let earliest = _earliest_timer()
-                    let remaining = _timers[earliest].due - System.Environment.tick_count64
+                    let remaining = _timers[earliest].due - Time.monotonic_ms()
                     let wait = if milliseconds >= 0L /\ milliseconds < remaining then milliseconds else remaining fi
 
                     if wait > 0L then
                         _inbox!.wait(wait)
                     fi
 
-                    if System.Environment.tick_count64 >= _timers[earliest].due then
+                    if Time.monotonic_ms() >= _timers[earliest].due then
                         let (_, state) = _timers[earliest]
 
                         _timers.remove_at(earliest)
@@ -953,17 +1014,34 @@ namespace Concurrency is
             od
         si
 
+        // Tests only: whether the calling thread's scheduler, having found
+        // nothing ready and nothing in its inbox, would wait for another
+        // thread rather than give up.
+        @IF.llvm()
+        waits_on_another_thread_for_testing: bool static => _here._waits_on_another_thread()
+
         @IF.llvm()
         _take_from_inbox() -> bool => _inbox?.take(_ready) ?? false
 
-        // Whether another thread owes this one work and could still hand
-        // it over. A started thread always has the program's main thread
-        // beside it; the main thread waits only while a started thread is
-        // still running.
+        // Whether another thread has handed this one work it has not taken
+        // yet, or owes it work and could still hand it over. A started
+        // thread always has the program's main thread beside it; the main
+        // thread waits for work still owed only while a started thread is
+        // running. Whether one is running is read first: a thread stops
+        // being counted only after it has handed over everything it will,
+        // so once none is counted, the inbox holds all of it, including
+        // work that arrived after the inbox was last found empty.
         @IF.llvm()
-        _waits_on_another_thread() -> bool =>
-            (_inbox?.is_waiting ?? false) /\
-            (Ghul.Internal.THREAD_LOCALS.current.is_started_thread \/ Ghul.Internal.LIVE_THREADS.count > 0)
+        _waits_on_another_thread() -> bool is
+            let others_running =
+                Ghul.Internal.THREAD_LOCALS.current.is_started_thread \/ Ghul.Internal.LIVE_THREADS.count > 0
+
+            if let inbox = _inbox then
+                return if others_running then inbox.is_waiting else inbox.has_work fi
+            fi
+
+            return false
+        si
 
         // Waits for another thread to hand over work, or for the earliest
         // delay to fall due, completing it if it has.
@@ -977,13 +1055,13 @@ namespace Concurrency is
             fi
 
             let earliest = _earliest_timer()
-            let remaining = _timers[earliest].due - System.Environment.tick_count64
+            let remaining = _timers[earliest].due - Time.monotonic_ms()
 
             if remaining > 0L then
                 _inbox!.wait(if remaining < LIVE_CHECK_MILLISECONDS then remaining else LIVE_CHECK_MILLISECONDS fi)
             fi
 
-            if System.Environment.tick_count64 >= _timers[earliest].due then
+            if Time.monotonic_ms() >= _timers[earliest].due then
                 let (_, state) = _timers[earliest]
 
                 _timers.remove_at(earliest)
@@ -991,14 +1069,37 @@ namespace Concurrency is
             fi
         si
 
+        // On wasm what completes a wait from outside is the host, which
+        // delivers to the program's one thread.
         @IF.wasm()
-        _take_from_inbox() -> bool => false
+        _take_from_inbox() -> bool => Ghul.Internal.HOST_INBOX.take(_ready)
 
         @IF.wasm()
-        _waits_on_another_thread() -> bool => false
+        _waits_on_another_thread() -> bool => Ghul.Internal.HOST_INBOX.is_waiting
 
+        // Waits for the host to complete an operation, or for the earliest
+        // delay to fall due, completing it if it has.
         @IF.wasm()
-        _wait_for_another_thread() is si
+        _wait_for_another_thread() is
+            if _timers.count == 0 then
+                Ghul.Internal.HOST_INBOX.wait(-1L)
+                return
+            fi
+
+            let earliest = _earliest_timer()
+            let remaining = _timers[earliest].due - Time.monotonic_ms()
+
+            if remaining > 0L then
+                Ghul.Internal.HOST_INBOX.wait(remaining)
+            fi
+
+            if Time.monotonic_ms() >= _timers[earliest].due then
+                let (_, state) = _timers[earliest]
+
+                _timers.remove_at(earliest)
+                state.complete()
+            fi
+        si
 
         _earliest_timer() -> int is
             let earliest mut = 0
@@ -1019,10 +1120,19 @@ namespace Concurrency is
 
             _timers.remove_at(earliest)
 
-            while System.Environment.tick_count64 < due do
+            // The host's sleep can end early, so the clock decides.
+            let remaining mut = due - Time.monotonic_ms()
+
+            while remaining > 0L do
+                _host_sleep(if remaining < cast long(int.max_value) then cast int(remaining) else int.max_value fi)
+                remaining = due - Time.monotonic_ms()
             od
 
             state.complete()
         si
+
+        // Blocks the thread for the given milliseconds, as the host does it.
+        @intrinsic("host.sleep")
+        _host_sleep(milliseconds: int) static
     si
 si

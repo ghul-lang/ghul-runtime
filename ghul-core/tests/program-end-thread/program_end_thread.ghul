@@ -1,0 +1,9 @@
+use default
+
+// The program ends with its last statement, while a thread it started
+// is blocked taking from a channel nothing sends to.
+
+let channel = Concurrency.Channel[int]()
+
+Concurrency.start(() => write_line("took {channel.take()}"))
+write_line("end")

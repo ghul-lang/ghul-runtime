@@ -1,0 +1,432 @@
+namespace Net is
+    use Collections.LIST
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+    use Ghul.Pipes
+    use Concurrency.Future
+    use Ghul.Result
+
+    /// An IP address, version 4 or version 6.
+    struct Address is
+        _bytes: ARRAY[ubyte]
+
+        /// The address whose bytes, in network order, are `bytes`: 4 bytes
+        /// for version 4 or 16 for version 6. Throws
+        /// `ArgumentOutOfRangeException` for any other count.
+        ///
+        /// - bytes: the address's bytes
+        init(bytes: ARRAY[ubyte]) is
+            if bytes.count != 4 /\ bytes.count != 16 then
+                throw Ghul.ArgumentOutOfRangeException("bytes", "an address has 4 or 16 bytes")
+            fi
+
+            _bytes = LIST[ubyte](bytes).to_array()
+        si
+
+        /// 127.0.0.1, this machine.
+        LOOPBACK: Address static => Address([127ub, 0ub, 0ub, 1ub])
+
+        /// ::1, this machine.
+        LOOPBACK_V6: Address static => Address(LIST[ubyte](repeat(0ub, 15) |> cat([1ub])).to_array())
+
+        /// 0.0.0.0: every version 4 interface, where a listener listens.
+        ANY: Address static => Address([0ub, 0ub, 0ub, 0ub])
+
+        /// ::, every interface, where a listener listens.
+        ANY_V6: Address static => Address(LIST[ubyte](repeat(0ub, 16)).to_array())
+
+        /// Whether this is a version 6 address.
+        is_v6: bool => _bytes.count == 16
+
+        /// The address's bytes in network order: 4, or 16 for version 6.
+        bytes: ARRAY[ubyte] => LIST[ubyte](_bytes).to_array()
+
+        /// The address `text` writes out, in dotted decimal (`127.0.0.1`)
+        /// or in version 6 notation (`::1`, `fe80::1`, `::ffff:10.0.0.1`),
+        /// or null where it writes none. Names such as `localhost` are not
+        /// addresses: `resolve` looks them up.
+        ///
+        /// - text: the address written out
+        parse(text: string) -> Address? static =>
+            if text.contains(':') then Ghul.Internal.ADDRESS_TEXT.parse_v6(text) else Ghul.Internal.ADDRESS_TEXT.parse_v4(text) fi
+
+        =~(other: Address) -> bool pure is
+            if _bytes.count != other._bytes.count then
+                return false
+            fi
+
+            for i in 0.._bytes.count do
+                if _bytes[i] != other._bytes[i] then
+                    return false
+                fi
+            od
+
+            return true
+        si
+
+        get_hash_code() -> int pure is
+            let hash mut = 17
+
+            for b in _bytes do
+                hash = hash * 31 + int(b)
+            od
+
+            return hash
+        si
+
+        /// The address in dotted decimal, or in version 6 notation with
+        /// the longest run of zero groups shortened to `::`.
+        to_string() -> string => Ghul.Internal.ADDRESS_TEXT.format(_bytes)
+    si
+
+    /// An address and a port: one end of a connection.
+    struct Endpoint(address: Address public, port: int public) is
+        /// `127.0.0.1:80`, or `[::1]:80` for a version 6 address.
+        to_string() -> string => if address.is_v6 then "[{address}]:{port}" else "{address}:{port}" fi
+    si
+
+    /// Why a network operation failed. Every failure a program is expected
+    /// to handle is one of these; a bug, such as starting a second
+    /// receive while one waits, throws instead.
+    union Error: Ghul.Error is
+        /// The name does not resolve to any address.
+        HOST_NOT_FOUND(host: string)
+
+        /// Nothing is listening at the endpoint.
+        REFUSED(endpoint: Endpoint)
+
+        /// There is no route to the endpoint's host or network.
+        UNREACHABLE(endpoint: Endpoint)
+
+        /// The system gave up waiting for the endpoint to answer.
+        TIMED_OUT(endpoint: Endpoint)
+
+        /// Something else is already listening at the endpoint.
+        ADDRESS_IN_USE(endpoint: Endpoint)
+
+        /// The program may not listen or connect there, such as on a port
+        /// below 1024.
+        PERMISSION_DENIED(endpoint: Endpoint)
+
+        /// The peer reset or abandoned the connection while it was in use.
+        RESET
+
+        /// This program cannot open network connections where it runs, such
+        /// as in a browser.
+        UNSUPPORTED(message: string)
+
+        /// The program closed the listener or connection the operation
+        /// was waiting on, or had closed it before the operation started.
+        CLOSED
+
+        /// A line from the peer is longer than the connection's
+        /// `max_line_length`, which `maximum` gives. What arrived of it
+        /// stays in the connection's `input`.
+        LINE_TOO_LONG(maximum: int)
+
+        /// Any other failure, in the system's words.
+        OTHER(message: string)
+    si
+
+    /// The addresses `host` names: an address written out is answered as
+    /// itself, and a name is looked up.
+    ///
+    /// - host: a name such as `localhost`, or an address such as `127.0.0.1`
+    resolve(host: string) -> Future[Result[ARRAY[Address], Error]] is
+        if let address = Address.parse(host) then
+            return Result.OK[ARRAY[Address], Error]([address])
+        fi
+
+        return await Ghul.Internal.NET_HOST.resolve(host)
+    si
+si
+
+namespace Ghul.Internal is
+    use Collections.LIST
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+    use Ghul.Pipes
+    use Concurrency.Future
+    use Ghul.Result
+
+    use Address = Net.Address
+    use Error = Net.Error
+
+    // Addresses to and from text, the same on every target.
+    class ADDRESS_TEXT is
+        parse_v4(text: string) -> Address? static =>
+            if let bytes = _v4_bytes(text) then Address(bytes) else null fi
+
+        parse_v6(text: string) -> Address? static is
+            let gap = text.index_of("::")
+            let halves =
+                if gap < 0 then [text]
+                elif text.index_of("::", gap + 1) >= 0 then [text, text, text]
+                else [text.substring(0, gap), text.substring(gap + 2)]
+                fi
+
+            if halves.count > 2 then
+                return null
+            fi
+
+            let head = _v6_groups(halves[0], halves.count == 1)
+            let tail = if halves.count == 2 then _v6_groups(halves[1], true) else LIST[ubyte]() fi
+
+            if !head? \/ !tail? then
+                return null
+            fi
+
+            let missing = 16 - head.count - tail.count
+
+            if missing < 0 \/ (halves.count == 1 /\ missing != 0) \/ (halves.count == 2 /\ missing < 2) then
+                return null
+            fi
+
+            let bytes = LIST[ubyte](head)
+
+            for i in 0..missing do
+                bytes.add(0ub)
+            od
+
+            bytes.add_range(tail)
+
+            return Address(bytes.to_array())
+        si
+
+        // The bytes of colon-separated groups, where the last group of the
+        // text may be a dotted version 4 address when `may_end_v4`.
+        _v6_groups(text: string, may_end_v4: bool) -> LIST[ubyte]? static is
+            let bytes = LIST[ubyte]()
+
+            if text.length == 0 then
+                return bytes
+            fi
+
+            let groups = text.split([':'])
+
+            for i in 0..groups.count do
+                let group = groups[i]
+
+                if may_end_v4 /\ i == groups.count - 1 /\ group.contains('.') then
+                    if let v4 = _v4_bytes(group) then
+                        bytes.add_range(v4)
+                        return bytes
+                    fi
+
+                    return null
+                fi
+
+                if group.length == 0 \/ group.length > 4 then
+                    return null
+                fi
+
+                let value mut = 0
+
+                for c in group do
+                    let digit = _hex(c)
+
+                    if digit < 0 then
+                        return null
+                    fi
+
+                    value = value * 16 + digit
+                od
+
+                bytes.add(ubyte(value >> 8))
+                bytes.add(ubyte(value & 0xFF))
+            od
+
+            return bytes
+        si
+
+        _v4_bytes(text: string) -> ARRAY[ubyte]? static is
+            let parts = text.split(['.'])
+
+            if parts.count != 4 then
+                return null
+            fi
+
+            let bytes = LIST[ubyte]()
+
+            for part in parts do
+                if part.length == 0 \/ part.length > 3 then
+                    return null
+                fi
+
+                let value mut = 0
+
+                for c in part do
+                    if c < '0' \/ c > '9' then
+                        return null
+                    fi
+
+                    value = value * 10 + (int(c) - int('0'))
+                od
+
+                if value > 255 then
+                    return null
+                fi
+
+                bytes.add(ubyte(value))
+            od
+
+            return bytes.to_array()
+        si
+
+        _hex(c: char) -> int static =>
+            if c >= '0' /\ c <= '9' then int(c) - int('0')
+            elif c >= 'a' /\ c <= 'f' then int(c) - int('a') + 10
+            elif c >= 'A' /\ c <= 'F' then int(c) - int('A') + 10
+            else -1
+            fi
+
+        format(bytes: ARRAY[ubyte]) -> string static is
+            if bytes.count == 4 then
+                return "{bytes[0]}.{bytes[1]}.{bytes[2]}.{bytes[3]}"
+            fi
+
+            let groups = [(int(bytes[i * 2]) << 8) | int(bytes[i * 2 + 1]) for i in 0..8]
+
+            // An address mapping a version 4 one is written with it dotted.
+            if groups |> take(5) |> all(g => g == 0) /\ groups[5] == 0xFFFF then
+                return "::ffff:{bytes[12]}.{bytes[13]}.{bytes[14]}.{bytes[15]}"
+            fi
+
+            // The longest run of two or more zero groups, the first of the
+            // longest, is shortened to `::`.
+            let best_start mut = -1
+            let best_length mut = 0
+            let i mut = 0
+
+            while i < 8 do
+                if groups[i] == 0 then
+                    let start = i
+
+                    while i < 8 /\ groups[i] == 0 do
+                        i = i + 1
+                    od
+
+                    if i - start > best_length /\ i - start >= 2 then
+                        best_start = start
+                        best_length = i - start
+                    fi
+                else
+                    i = i + 1
+                fi
+            od
+
+            let hex = (g: int) => g.to_string("x")
+
+            if best_start < 0 then
+                return groups |> map(hex) |> join(":")
+            fi
+
+            let before = groups |> take(best_start) |> map(hex) |> join(":")
+            let after = groups |> skip(best_start + best_length) |> map(hex) |> join(":")
+
+            return "{before}::{after}"
+        si
+    si
+
+    // What Net needs from the host to resolve names.
+    class NET_HOST is
+        @IF.dotnet()
+        resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static is
+            let wait = WAIT.start(_ is si)
+
+            try
+                let found = await System.Net.Dns.get_host_addresses_async(host, wait.token)
+                let addresses = LIST[Address]()
+
+                for address in found do
+                    addresses.add(from_dotnet(address))
+                od
+
+                if addresses.count == 0 then
+                    return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                fi
+
+                return Result.OK[ARRAY[Address], Error](addresses.to_array())
+            catch e: System.Net.Sockets.SocketException
+                let code = e.socket_error_code
+
+                if code == System.Net.Sockets.SocketError.HOST_NOT_FOUND \/ code == System.Net.Sockets.SocketError.NO_DATA \/ code == System.Net.Sockets.SocketError.TRY_AGAIN then
+                    return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                fi
+
+                return Result.ERROR[ARRAY[Address], Error](Error.OTHER(e.message))
+            yrt
+        si
+
+        // getaddrinfo blocks, so it runs on a thread of its own.
+        @IF.llvm()
+        resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static =>
+            Concurrency.start(() => Future.from_result[Result[ARRAY[Address], Error]](POSIX_NET.resolve(host)))
+
+        @IF.wasm()
+        resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static => HOST_NET.resolve(host)
+
+        // A .NET address as ours, a version 4 address mapped into version 6
+        // answered as the version 4 one.
+        @IF.dotnet()
+        from_dotnet(address: System.Net.IPAddress) -> Address static => unmapped(address.get_address_bytes())
+
+        // The address `bytes` hold, a version 4 address mapped into version
+        // 6 answered as the version 4 one.
+        unmapped(bytes: ARRAY[ubyte]) -> Address static is
+            let mapped = bytes.count == 16 /\ (bytes |> take(10) |> all(b => b == 0ub)) /\ bytes[10] == 0xFF`ub /\ bytes[11] == 0xFF`ub
+
+            if mapped then
+                return Address([bytes[12], bytes[13], bytes[14], bytes[15]])
+            fi
+
+            return Address(bytes)
+        si
+
+        // A TCP socket for `address`'s version.
+        @IF.dotnet()
+        socket_for(address: Address) -> System.Net.Sockets.Socket static =>
+            System.Net.Sockets.Socket(
+                if address.is_v6 then System.Net.Sockets.AddressFamily.INTER_NETWORK_V6 else System.Net.Sockets.AddressFamily.INTER_NETWORK fi,
+                System.Net.Sockets.SocketType.STREAM,
+                System.Net.Sockets.ProtocolType.TCP)
+
+        @IF.dotnet()
+        to_dotnet(address: Address) -> System.Net.IPAddress static => System.Net.IPAddress(address.bytes)
+
+        @IF.dotnet()
+        from_dotnet(endpoint: System.Net.EndPoint?) -> Net.Endpoint static is
+            if let ip: System.Net.IPEndPoint = endpoint then
+                return Net.Endpoint(from_dotnet(ip.address), ip.port)
+            fi
+
+            return Net.Endpoint(Address.ANY, 0)
+        si
+
+        @IF.dotnet()
+        to_dotnet(endpoint: Net.Endpoint) -> System.Net.IPEndPoint static =>
+            System.Net.IPEndPoint(to_dotnet(endpoint.address), endpoint.port)
+
+        // The failure .NET reports at `endpoint` as ours.
+        @IF.dotnet()
+        failure(e: System.Net.Sockets.SocketException, endpoint: Net.Endpoint) -> Error static is
+            let code = e.socket_error_code
+
+            if code == System.Net.Sockets.SocketError.CONNECTION_REFUSED then
+                return Error.REFUSED(endpoint)
+            elif code == System.Net.Sockets.SocketError.HOST_UNREACHABLE \/ code == System.Net.Sockets.SocketError.NETWORK_UNREACHABLE \/ code == System.Net.Sockets.SocketError.NETWORK_DOWN then
+                return Error.UNREACHABLE(endpoint)
+            elif code == System.Net.Sockets.SocketError.TIMED_OUT then
+                return Error.TIMED_OUT(endpoint)
+            elif code == System.Net.Sockets.SocketError.ADDRESS_ALREADY_IN_USE then
+                return Error.ADDRESS_IN_USE(endpoint)
+            elif code == System.Net.Sockets.SocketError.ACCESS_DENIED then
+                return Error.PERMISSION_DENIED(endpoint)
+            elif code == System.Net.Sockets.SocketError.OPERATION_ABORTED then
+                return Error.CLOSED
+            elif code == System.Net.Sockets.SocketError.CONNECTION_RESET \/ code == System.Net.Sockets.SocketError.CONNECTION_ABORTED \/ code == System.Net.Sockets.SocketError.NETWORK_RESET \/ code == System.Net.Sockets.SocketError.SHUTDOWN then
+                return Error.RESET
+            fi
+
+            return Error.OTHER(e.message)
+        si
+    si
+si

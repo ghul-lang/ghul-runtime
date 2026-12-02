@@ -10,6 +10,7 @@ namespace Ghul is
     ///
     /// - T: the type the operation produces when it succeeds
     /// - E: the type the operation fails with
+    @MustUse()
     union Result[T, E] is
         /// The operation succeeded, holding its value.
         OK(value: T) default

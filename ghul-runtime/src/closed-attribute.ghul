@@ -1,6 +1,5 @@
 @@IF.dotnet()
 namespace Ghul.Internal is
-    use System
 
     // Marker attribute emitted by the compiler on the .NET class
     // generated for a ghūl `class` that is closed-to-assembly (i.e.

@@ -1,0 +1,12 @@
+// A program ends itself with the status it passes, after the output written
+// before it, and has no executable path on wasm.
+entry() -> int is
+    IO.Std.write_line(Process.path() ?? "no path")
+    IO.Std.write("written before exit")
+
+    Process.exit(3)
+
+    IO.Std.write_line("not reached")
+
+    return 0
+si

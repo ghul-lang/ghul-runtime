@@ -1,0 +1,6 @@
+ran while the caller was busy: true
+released the caller blocked in a synchronous wait
+ran from a detached task: true
+result 42
+the task threw what the work threw: true
+and with a result: true

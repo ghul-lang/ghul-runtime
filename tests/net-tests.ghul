@@ -1,0 +1,655 @@
+namespace Tests is
+    use Ghul
+    use Collections.LIST
+
+    use Concurrency.Future
+    use Concurrency.run
+
+    use Net
+
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    @TestClass()
+    class BytesShould is
+        init() is si
+
+        @Test()
+        take_a_line_ended_by_a_line_feed_or_a_carriage_return_and_line_feed() is
+            let bytes = IO.Bytes()
+            bytes.put("one\ntwo\r\nthr")
+
+            are_equal("one", bytes.take_line())
+            are_equal("two", bytes.take_line())
+            is_true(!bytes.take_line()?)
+            are_equal(3, bytes.count)
+
+            bytes.put_line("ee")
+
+            are_equal("three", bytes.take_line())
+
+            is_true(!bytes.line_length()?)
+            are_equal(0, bytes.count)
+        si
+
+        @Test()
+        keep_a_sequence_cut_off_at_the_back_for_the_next_put() is
+            let encoded = Text.Encoding.utf8.get_bytes("aé")
+            let bytes = IO.Bytes()
+
+            bytes.put(encoded, 0, 2)
+            are_equal("a", bytes.take_text())
+            are_equal(1, bytes.count)
+
+            bytes.put(encoded, 2, 1)
+            are_equal("é", bytes.take_text())
+            are_equal(0, bytes.count)
+        si
+
+        @Test()
+        take_bytes_and_find_them_from_the_front() is
+            let bytes = IO.Bytes()
+            bytes.put([1ub, 2ub, 3ub, 4ub])
+
+            are_equal(2, bytes.index_of(3ub) ?? -1)
+            is_true(!bytes.index_of(9ub)?)
+
+            let two = bytes.take(2)
+
+            are_equal(2, two.count)
+            are_equal(2ub, two[1])
+            are_equal(0, bytes.index_of(3ub) ?? -1)
+        si
+
+        @Test()
+        answer_null_for_the_rest_only_when_empty() is
+            let bytes = IO.Bytes()
+
+            is_true(!bytes.take_rest()?)
+
+            bytes.put("tail")
+
+            are_equal("tail", bytes.take_rest())
+            is_true(!bytes.take_rest()?)
+        si
+
+        @Test()
+        refuse_to_take_more_than_is_buffered() is
+            let bytes = IO.Bytes()
+            bytes.put([1ub])
+
+            let thrown mut = false
+
+            try
+                bytes.take(2)
+            catch e: ArgumentOutOfRangeException
+                thrown = true
+            yrt
+
+            is_true(thrown)
+        si
+
+        @Test()
+        stay_correct_across_compaction() is
+            let bytes = IO.Bytes()
+
+            for i in 0..2000 do
+                bytes.put_line("line {i}")
+            od
+
+            for i in 0..2000 do
+                are_equal("line {i}", bytes.take_line())
+            od
+
+            are_equal(0, bytes.count)
+        si
+    si
+
+    @TestClass()
+    class AddressShould is
+        init() is si
+
+        @Test()
+        parse_and_write_version_4() is
+            let address = Address.parse("10.0.200.1")!
+
+            is_true(!address.is_v6)
+            are_equal("10.0.200.1", "{address}")
+            is_true(address =~ Address([10ub, 0ub, 200ub, 1ub]))
+        si
+
+        @Test()
+        parse_and_write_version_6() is
+            are_equal("::1", "{Address.parse("::1")!}")
+            are_equal("::", "{Address.parse("::")!}")
+            are_equal("fe80::1:2", "{Address.parse("fe80:0:0:0:0:0:1:2")!}")
+            are_equal("1:0:2::3", "{Address.parse("1:0:2:0:0:0:0:3")!}")
+            are_equal("::ffff:10.0.0.1", "{Address.parse("::ffff:10.0.0.1")!}")
+            is_true(Address.parse("::1")! =~ Address.LOOPBACK_V6)
+        si
+
+        @Test()
+        refuse_what_is_not_an_address() is
+            for text in ["", "1.2.3", "1.2.3.256", "1.2.3.4.5", "a.b.c.d", "localhost", "1::2::3", "12345::", "1:2:3:4:5:6:7:8:9", ":::"] do
+                is_true(!Address.parse(text)?, text)
+            od
+        si
+
+        @Test()
+        write_an_endpoint_with_brackets_around_version_6() is
+            are_equal("127.0.0.1:80", "{Endpoint(Address.LOOPBACK, 80)}")
+            are_equal("[::1]:80", "{Endpoint(Address.LOOPBACK_V6, 80)}")
+        si
+
+        @Test()
+        resolve_an_address_as_itself() is
+            let found = run(Net.resolve("127.0.0.1"))!
+
+            are_equal(1, found.count)
+            is_true(found[0] =~ Address.LOOPBACK)
+        si
+    si
+
+    @TestClass()
+    class DetachShould is
+        init() is si
+
+        @Test()
+        write_a_failure_and_an_error_to_standard_error() is
+            let written = IO.StringWriter()
+            let before = IO.Std.error
+            IO.Std.set_error(written)
+
+            try
+                run(() is
+                    Concurrency.detach(_fail())
+                    Concurrency.detach(_answer_error())
+                    Concurrency.detach(_succeed())
+                    await Concurrency.sleep(50)
+                si)
+            finally
+                IO.Std.set_error(before)
+            yrt
+
+            let text = written.to_string()
+
+            is_true(text.contains("a detached future failed: went wrong"), text)
+            is_true(text.contains("a detached future answered an error: Error.RESET"), text)
+            are_equal(2, text.split(['\n']).count - 1)
+        si
+
+        _fail() -> Future is
+            await Concurrency.pause()
+            throw InvalidOperationException("went wrong")
+        si
+
+        _answer_error() -> Future[Result[int, Net.Error]] is
+            await Concurrency.pause()
+            return Result.ERROR[int, Net.Error](Net.Error.RESET)
+        si
+
+        _succeed() -> Future[Result[int, Net.Error]] is
+            await Concurrency.pause()
+            return Result.OK[int, Net.Error](1)
+        si
+    si
+
+    @TestClass()
+    class BytesLineSearchShould is
+        init() is si
+
+        @Test()
+        answer_the_length_of_the_next_line_without_its_break() is
+            let bytes = IO.Bytes()
+            bytes.put("one\r\ntwo")
+
+            are_equal(3, bytes.line_length())
+            are_equal("one", bytes.take_line())
+            is_true(!bytes.line_length()?)
+
+            bytes.put_line("")
+
+            are_equal(3, bytes.line_length())
+            are_equal("two", bytes.take_line())
+        si
+
+        @Test()
+        find_a_line_after_the_front_is_compacted() is
+            let bytes = IO.Bytes()
+            let long = LIST[ubyte](Ghul.Pipes.repeat(97ub, 5000)).to_array()
+
+            bytes.put(long)
+            bytes.put("\nab")
+
+            are_equal(5000, bytes.line_length())
+            are_equal(5001, bytes.take(5001).count)
+            is_true(!bytes.line_length()?)
+
+            bytes.put("cd\nlast")
+
+            are_equal("abcd", bytes.take_line())
+            is_true(!bytes.take_line()?)
+            are_equal(4, bytes.count)
+        si
+    si
+
+    // Every test listens on the loopback, on a port the system chooses,
+    // and reaches no other host.
+    @TestClass()
+    class TcpShould is
+        init() is si
+
+        @Test()
+        carry_a_line_each_way() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                await client.send_line("hello")!
+                are_equal("hello", await server.receive_line()!)
+
+                await server.send_line("héllo back")!
+                are_equal("héllo back", await client.receive_line()!)
+            si)
+        si
+
+        @Test()
+        join_a_line_sent_in_pieces() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                await client.send("hel")!
+                await client.send("lo\r\nwor")!
+                await client.send(Text.Encoding.utf8.get_bytes("ld é"))!
+                await client.send_line("")!
+
+                are_equal("hello", await server.receive_line()!)
+                are_equal("world é", await server.receive_line()!)
+            si)
+        si
+
+        @Test()
+        decode_a_character_split_between_sends() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                let encoded = Text.Encoding.utf8.get_bytes("é\n")
+
+                await client.send([encoded[0]])!
+                await Concurrency.sleep(20)
+                await client.send([encoded[1], encoded[2]])!
+
+                are_equal("é", await server.receive_line()!)
+            si)
+        si
+
+        @Test()
+        receive_an_exact_count_of_bytes() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                await client.send([1ub, 2ub, 3ub, 4ub, 5ub])!
+
+                let three = (await server.receive_bytes(3)!)!
+
+                are_equal(3, three.count)
+                are_equal(3ub, three[2])
+                are_equal(2, (await server.receive_bytes(2)!)!.count)
+            si)
+        si
+
+        @Test()
+        answer_the_end_once_the_peer_closes_sending() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                client.output.put("last line, with no break")
+                await client.close_sending()!
+
+                are_equal("last line, with no break", await server.receive_line()!)
+                is_true(!(await server.receive_line()!)?)
+                is_true(!(await server.receive_bytes(1)!)?)
+                are_equal(0, await server.receive()!)
+
+                await server.send_line("still open this way")!
+                are_equal("still open this way", await client.receive_line()!)
+            si)
+        si
+
+        @Test()
+        know_both_ends() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                is_true(client.remote =~ server.local)
+                is_true(server.remote =~ client.local)
+                is_true(server.remote.address =~ Address.LOOPBACK)
+            si)
+        si
+
+        @Test()
+        connect_by_name_trying_each_address() is
+            run(() is
+                let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+                let accepted = listener.accept()
+
+                let client = use await Tcp.connect("localhost", listener.endpoint.port)!
+                let server = use await accepted!
+
+                await client.send_line("by name")!
+                are_equal("by name", await server.receive_line()!)
+            si)
+        si
+
+        @Test()
+        listen_on_every_interface() is
+            run(() is
+                let listener = use await Tcp.listen(0)!
+                let accepted = listener.accept()
+
+                let client = use await Tcp.connect(Endpoint(Address.LOOPBACK, listener.endpoint.port))!
+                let server = use await accepted!
+
+                is_true(server.remote.address =~ Address.LOOPBACK)
+            si)
+        si
+
+        @Test()
+        serve_two_peers_at_once() is
+            run(() is
+                let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+
+                echo() -> Future is
+                    let peer = use await listener.accept()!
+
+                    while let line = await peer.receive_line()! do
+                        await peer.send_line("echo {line}")!
+                    od
+                si
+
+                let first_server = echo()
+                let second_server = echo()
+
+                let first = use await Tcp.connect(listener.endpoint)!
+                let second = use await Tcp.connect(listener.endpoint)!
+
+                await second.send_line("two")!
+                await first.send_line("one")!
+
+                are_equal("echo one", await first.receive_line()!)
+                are_equal("echo two", await second.receive_line()!)
+
+                await first.close_sending()!
+                await second.close_sending()!
+                await first_server
+                await second_server
+            si)
+        si
+
+        @Test()
+        report_a_refused_connection() is
+            run(() is
+                let listener = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+                let endpoint = listener.endpoint
+                listener.close()
+
+                let result = await Tcp.connect(endpoint)
+
+                if let failed: Result.ERROR[Tcp.Connection, Net.Error] = result then
+                    is_true(failed.error =~ Net.Error.REFUSED(endpoint), "{failed.error}")
+                else
+                    is_true(false, "connected to a closed port")
+                fi
+            si)
+        si
+
+        @Test()
+        report_an_address_in_use() is
+            run(() is
+                let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+                let result = await Tcp.listen(listener.endpoint)
+
+                if let failed: Result.ERROR[Tcp.Listener, Net.Error] = result then
+                    is_true(failed.error =~ Net.Error.ADDRESS_IN_USE(listener.endpoint), "{failed.error}")
+                else
+                    is_true(false, "listened twice on one port")
+                fi
+            si)
+        si
+
+        @Test()
+        report_a_host_that_is_not_found() is
+            run(() is
+                // .invalid is reserved never to resolve
+                let result = await Tcp.connect("no-such-host.invalid", 80)
+
+                if let failed: Result.ERROR[Tcp.Connection, Net.Error] = result then
+                    is_true(failed.error =~ Net.Error.HOST_NOT_FOUND("no-such-host.invalid"), "{failed.error}")
+                else
+                    is_true(false, "resolved a name that never resolves")
+                fi
+            si)
+        si
+
+        @Test()
+        keep_what_a_failed_send_did_not_send() is
+            run(() is
+                let (server, client) = await _pair()
+                use client
+
+                // A peer that closes with data unread resets the
+                // connection, so sending on keeps failing.
+                await client.send_line("unread")!
+                await Concurrency.sleep(20)
+                server.close()
+                await Concurrency.sleep(20)
+
+                let block = Collections.LIST[ubyte](Ghul.Pipes.repeat(7ub, 65536)).to_array()
+                let failed: Net.Error? mut = null
+
+                for attempt in 0..100 do
+                    if let error: Result.ERROR[unit, Net.Error] = await client.send(block) then
+                        failed = error.error
+                        break
+                    fi
+                od
+
+                is_true(failed? /\ failed =~ Net.Error.RESET, "{failed}")
+                is_true(client.output.count > 0, "the unsent bytes were dropped")
+                is_true(client.output.count % 65536 == 0, "{client.output.count} bytes kept")
+            si)
+        si
+
+        @Test()
+        refuse_a_second_receive_while_one_waits() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                let waiting = server.receive()
+                let thrown mut = false
+
+                try
+                    await server.receive()
+                catch e: InvalidOperationException
+                    thrown = true
+                yrt
+
+                is_true(thrown)
+
+                await client.send_line("unblock")!
+                are_equal(8, await waiting!)
+            si)
+        si
+
+        @Test()
+        answer_closed_to_use_after_close() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+
+                client.close()
+
+                _is_closed(await client.send_line("too late"))
+                _is_closed(await client.receive_line())
+                _is_closed(await client.close_sending())
+            si)
+        si
+
+        @Test()
+        answer_closed_to_a_receive_whose_connection_closes_under_it() is
+            run(() is
+                let (server, client) = await _pair()
+                use client
+
+                let receiving = server.receive()
+
+                await Concurrency.sleep(20)
+                server.close()
+
+                _is_closed(await receiving)
+            si)
+        si
+
+        @Test()
+        answer_closed_to_an_accept_whose_listener_closes_under_it() is
+            run(() is
+                let listener = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+                let accepting = listener.accept()
+
+                await Concurrency.sleep(20)
+                listener.close()
+
+                _is_closed(await accepting)
+                _is_closed(await listener.accept())
+            si)
+        si
+
+        @Test()
+        answer_line_too_long_for_a_line_over_the_maximum() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                server.max_line_length = 5
+
+                await client.send("12345\r\n12345\n123456\n")!
+
+                are_equal("12345", await server.receive_line()!)
+                are_equal("12345", await server.receive_line()!)
+                _is_too_long(await server.receive_line(), 5)
+                _is_too_long(await server.receive_line(), 5)
+                are_equal(7, server.input.count)
+            si)
+        si
+
+        @Test()
+        answer_line_too_long_before_the_line_feed_arrives() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                server.max_line_length = 5
+
+                await client.send("1234567")!
+
+                _is_too_long(await server.receive_line(), 5)
+                server.input.take(server.input.count)
+
+                await client.send_line("after")!
+                are_equal("after", await server.receive_line()!)
+            si)
+        si
+
+        @Test()
+        take_a_long_line_in_many_pieces_and_keep_to_the_default_maximum() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+                use client
+
+                are_equal(1024 * 1024, server.max_line_length)
+
+                let piece = LIST[ubyte](Ghul.Pipes.repeat(97ub, 1000)).to_array()
+                let receiving = server.receive_line()
+
+                for i in 0..300 do
+                    await client.send(piece)!
+                od
+
+                await client.send_line("")!
+                are_equal(300000, (await receiving!)!.length)
+
+                let over = LIST[ubyte](Ghul.Pipes.repeat(97ub, 1024 * 1024 + 2)).to_array()
+
+                client.output.put(over)
+                let sending mut = client.flush()
+                _is_too_long(await server.receive_line(), 1024 * 1024)
+                await sending!
+                server.input.take(server.input.count)
+
+                server.max_line_length = 2 * 1024 * 1024
+
+                client.output.put(over)
+                client.output.put_line("")
+                sending = client.flush()
+                are_equal(1024 * 1024 + 2, (await server.receive_line()!)!.length)
+                await sending!
+            si)
+        si
+
+        @Test()
+        wrap_a_dotnet_socket() is
+            run(() is
+                let (server, client) = await _pair()
+                use server
+
+                let wrapped = use Tcp.Connection.from(client.socket)
+
+                await wrapped.send_line("wrapped")!
+                are_equal("wrapped", await server.receive_line()!)
+            si)
+        si
+
+        _is_too_long[T](result: Result[T, Net.Error], maximum: int) is
+            if let failed: Result.ERROR[T, Net.Error] = result then
+                is_true(failed.error =~ Net.Error.LINE_TOO_LONG(maximum), "{failed.error}")
+            else
+                is_true(false, "a line over the maximum succeeded")
+            fi
+        si
+
+        _is_closed[T](result: Result[T, Net.Error]) is
+            if let failed: Result.ERROR[T, Net.Error] = result then
+                is_true(failed.error =~ Net.Error.CLOSED, "{failed.error}")
+            else
+                is_true(false, "succeeded on a closed socket")
+            fi
+        si
+
+        // A connection from a fresh listener: the end that accepted, and
+        // the end that connected.
+        _pair() -> Future[(Tcp.Connection, Tcp.Connection)] is
+            let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+            let accepted = listener.accept()
+            let client = await Tcp.connect(listener.endpoint)!
+
+            return (await accepted!, client)
+        si
+    si
+si

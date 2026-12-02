@@ -1,0 +1,13 @@
+use default
+
+// The program ends with its last statement, while a detached receive
+// waits on a channel nothing sends to.
+
+let channel = Concurrency.Channel[int]()
+
+waiting() -> Concurrency.Future is
+    write_line("received {await channel.receive()}")
+si
+
+Concurrency.detach(waiting())
+write_line("end")

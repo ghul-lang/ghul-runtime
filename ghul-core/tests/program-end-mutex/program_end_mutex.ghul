@@ -1,0 +1,16 @@
+use default
+
+// The program ends with its last statement, while a detached acquire
+// waits for a mutex the program never releases.
+
+let mutex = Concurrency.Mutex()
+
+await mutex.acquire()
+
+waiting() -> Concurrency.Future is
+    await mutex.acquire()
+    write_line("acquired")
+si
+
+Concurrency.detach(waiting())
+write_line("end")

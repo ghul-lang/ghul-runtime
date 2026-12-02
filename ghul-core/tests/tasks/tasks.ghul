@@ -64,7 +64,7 @@ entry() is
     write_line("a task with a result is a task: {tasks[0].is_completed} {tasks[1].is_completed}")
 
     try
-        let _ = fails().result
+        fails().result
     catch e: Ghul.AggregateException
         write_line("aggregate: {e.inner_exception?.message}")
     yrt
@@ -79,10 +79,6 @@ entry() is
     let all = Concurrency.Future.when_all([double_later(1), double_later(2), double_later(3)])
 
     write_line("when_all: {all.result[0]} {all.result[1]} {all.result[2]}")
-
-    let nested = Concurrency.Future.from_result(5).continue_with((t: Concurrency.Future[int]) -> Concurrency.Future[int] => double_later(t.result))
-
-    write_line("unwrap: {Tasks.TaskExtensions.unwrap(nested).result}")
 
     write_line("run: {Concurrency.Future.run(() => 41 + 1).result}")
 

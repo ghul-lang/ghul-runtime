@@ -1,0 +1,198 @@
+namespace IO is
+    use Collections.LIST
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    /// A buffer of bytes that code reads from the front and writes to the
+    /// back. It never waits and never reads or writes anything outside
+    /// itself, so code that parses or writes a protocol over it can be
+    /// tested without a network.
+    class Bytes is
+        _data: LIST[ubyte]
+        _start: int
+
+        // Where the search for a line feed goes on from: no line feed is
+        // buffered between `_start` and here.
+        _scanned: int
+
+        /// An empty buffer.
+        init() is
+            _data = LIST[ubyte]()
+        si
+
+        /// How many bytes are buffered.
+        count: int => _data.count - _start
+
+        /// Adds `bytes` to the back.
+        ///
+        /// - bytes: what to add
+        put(bytes: ARRAY[ubyte]) is
+            _data.add_range(bytes)
+        si
+
+        /// Adds `count` of `bytes`, from `index`, to the back. Throws
+        /// `Ghul.ArgumentOutOfRangeException` where they are not all in
+        /// `bytes`.
+        ///
+        /// - bytes: where the bytes come from
+        /// - index: the first of them
+        /// - count: how many
+        put(bytes: ARRAY[ubyte], index: int, count: int) is
+            if index < 0 \/ count < 0 \/ index + count > bytes.count then
+                throw Ghul.ArgumentOutOfRangeException("count", "the bytes are not all in the array")
+            fi
+
+            for i in index..index + count do
+                _data.add(bytes[i])
+            od
+        si
+
+        /// Adds `text`, as UTF-8, to the back.
+        ///
+        /// - text: what to add
+        put(text: string) is
+            _data.add_range(Text.Encoding.utf8.get_bytes(text))
+        si
+
+        /// Adds `text`, as UTF-8, and then a line feed, to the back.
+        ///
+        /// - text: the line, without its break
+        put_line(text: string) is
+            put(text)
+            _data.add(10ub)
+        si
+
+        /// Takes `count` bytes from the front. Throws
+        /// `Ghul.ArgumentOutOfRangeException` where `count` is negative or
+        /// more than are buffered.
+        ///
+        /// - count: how many
+        take(count: int) -> ARRAY[ubyte] is
+            if count < 0 \/ count > self.count then
+                throw Ghul.ArgumentOutOfRangeException("count", "there are {self.count} bytes buffered")
+            fi
+
+            let result = _data.get_range(_start, count).to_array()
+            _drop(count)
+            return result
+        si
+
+        /// The offset from the front of the first `value`, or null where
+        /// none is buffered.
+        ///
+        /// - value: the byte to look for
+        index_of(value: ubyte) -> int? is
+            for i in _start.._data.count do
+                if _data[i] == value then
+                    return i - _start
+                fi
+            od
+
+            return null
+        si
+
+        /// The length in bytes of the next whole line at the front, without
+        /// its line feed or carriage return and line feed, or null where no
+        /// line feed is buffered. A search that finds none goes on, next
+        /// time, from the end of what it searched.
+        line_length() -> int? is
+            let end = _line_feed()
+
+            if !end? then
+                return null
+            fi
+
+            return if end > 0 /\ _data[_start + end - 1] == 13ub then end - 1 else end fi
+        si
+
+        /// Takes the next whole line from the front, decoded as UTF-8,
+        /// without its line feed or carriage return and line feed, or
+        /// answers null and takes nothing where no whole line is buffered.
+        /// The search for the line feed goes on from where the last one
+        /// stopped.
+        take_line() -> string? is
+            let end = _line_feed()
+
+            if !end? then
+                return null
+            fi
+
+            let length = if end > 0 /\ _data[_start + end - 1] == 13ub then end - 1 else end fi
+            let line = _decode(length)
+            _drop(end + 1 - length)
+            return line
+        si
+
+        /// Takes every whole UTF-8 sequence from the front, decoded. A
+        /// sequence cut off at the back stays, to be completed by what is
+        /// added next.
+        take_text() -> string => _decode(_whole_sequences())
+
+        /// Takes everything from the front, decoded as UTF-8, or answers
+        /// null where nothing is buffered.
+        take_rest() -> string? =>
+            if count == 0 then null else _decode(count) fi
+
+        // How many of the buffered bytes end on a whole UTF-8 sequence.
+        _whole_sequences() -> int is
+            let end = _data.count
+            let back mut = 1
+
+            while back <= 3 /\ back <= count do
+                let b = int(_data[end - back])
+
+                if b & 0xC0 != 0x80 then
+                    let length =
+                        if b & 0x80 == 0 then 1
+                        elif b & 0xE0 == 0xC0 then 2
+                        elif b & 0xF0 == 0xE0 then 3
+                        elif b & 0xF8 == 0xF0 then 4
+                        else 1
+                        fi
+
+                    return if length > back then count - back else count fi
+                fi
+
+                back = back + 1
+            od
+
+            return count
+        si
+
+        // The offset from the front of the first line feed, searching on
+        // from where the last search stopped.
+        _line_feed() -> int? is
+            let from = if _scanned > _start then _scanned else _start fi
+
+            for i in from.._data.count do
+                if _data[i] == 10ub then
+                    _scanned = i
+                    return i - _start
+                fi
+            od
+
+            _scanned = _data.count
+            return null
+        si
+
+        // Takes `length` bytes from the front as UTF-8.
+        _decode(length: int) -> string is
+            let text = Text.Encoding.utf8.get_string(_data.get_range(_start, length).to_array())
+            _drop(length)
+            return text
+        si
+
+        _drop(length: int) is
+            _start = _start + length
+
+            if _start == _data.count then
+                _data.clear()
+                _start = 0
+                _scanned = 0
+            elif _start > 4096 /\ _start > _data.count / 2 then
+                _data.remove_range(0, _start)
+                _scanned = if _scanned > _start then _scanned - _start else 0 fi
+                _start = 0
+            fi
+        si
+    si
+si

@@ -1,0 +1,9 @@
+mutex: abandoned failed true, next holds true
+mutex: free after true
+mutex with only an abandoned waiter: free true
+semaphore: abandoned failed true, available 1
+channel: abandoned failed true, next got 5
+channel with only an abandoned receiver: kept 7
+abandoned after completing: still 3
+abandoned twice: first reason true
+sleep: abandoned failed true, waited under a second true

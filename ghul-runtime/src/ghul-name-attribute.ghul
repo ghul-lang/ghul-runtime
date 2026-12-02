@@ -1,6 +1,5 @@
 @@IF.dotnet()
 namespace Ghul.Internal is
-    use System
 
     // Marker attribute the compiler emits on a member whose IL name
     // differs from its ghūl-declared name — an override or interface

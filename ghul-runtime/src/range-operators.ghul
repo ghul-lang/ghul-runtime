@@ -8,33 +8,33 @@ namespace Ghul.Intrinsics is
     // `..` and `::` count from the start and know their own bounds, so
     // they are ordinary iterable ranges. These do not, because where an
     // endpoint falls is not settled until the range meets a source. They
-    // carry `System.Range` for that reason - it holds the from-the-end
+    // carry `Ghul.IndexRange` for that reason - it holds the from-the-end
     // bit per endpoint, and `get_offset_and_length` resolves the pair
     // against a length - and it is not iterable, so the type system
     // declines `for i in 1..<1 do` rather than needing a rule.
 
     /// The range from `from` up to but not including `to` elements back from the end.
-    ..<(from: int, to: int) -> System.Range pure =>
-        System.Range(System.Index(from, false), System.Index(to, true))
+    ..<(from: int, to: int) -> Ghul.IndexRange pure =>
+        Ghul.IndexRange(Ghul.Index(from, false), Ghul.Index(to, true))
 
     /// The range from `from` elements back from the end, up to but not including `to` elements back from the end.
-    ..<<(from: int, to: int) -> System.Range pure =>
-        System.Range(System.Index(from, true), System.Index(to, true))
+    ..<<(from: int, to: int) -> Ghul.IndexRange pure =>
+        Ghul.IndexRange(Ghul.Index(from, true), Ghul.Index(to, true))
 
     // An inclusive end k back from the end is an exclusive end at k - 1
     // back, so the endpoint moves rather than the range growing.
     /// The range from `from` through the element `to` places back from the end.
-    ::<(from: int, to: int) -> System.Range pure =>
-        System.Range(System.Index(from, false), _inclusive_end(to))
+    ::<(from: int, to: int) -> Ghul.IndexRange pure =>
+        Ghul.IndexRange(Ghul.Index(from, false), _inclusive_end(to))
 
     /// The range from `from` elements back from the end, through the element `to` places back from the end.
-    ::<<(from: int, to: int) -> System.Range pure =>
-        System.Range(System.Index(from, true), _inclusive_end(to))
+    ::<<(from: int, to: int) -> Ghul.IndexRange pure =>
+        Ghul.IndexRange(Ghul.Index(from, true), _inclusive_end(to))
 
     // Rejected here rather than where the range meets a source, and named
     // for what was asked: shifting `to = 0` would build an index one past
-    // the end, and `System.Index` reports that as a negative value.
-    _inclusive_end(to: int) -> System.Index pure is
+    // the end, and `Ghul.Index` reports that as a negative value.
+    _inclusive_end(to: int) -> Ghul.Index pure is
         if to < 1 then
             throw
                 Ghul.ArgumentOutOfRangeException(
@@ -42,6 +42,6 @@ namespace Ghul.Intrinsics is
                     "{to} from the end is not an element to include: to run through the last element, use ::<1")
         fi
 
-        return System.Index(to - 1, true)
+        return Ghul.Index(to - 1, true)
     si
 si
