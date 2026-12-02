@@ -477,6 +477,26 @@ namespace Time is
         /// - t2: the interval to take away
         -(t1: TimeSpan, t2: TimeSpan) -> TimeSpan static => t1.subtract(t2)
     si
+
+    impl Ghul.Parsable[DateTime] for DateTime is
+        /// Whether `text` holds a `DateTime`, writing it to `result` where it does.
+        ///
+        /// - text: the text to read, or null
+        /// - provider: ignored; the text is read under the invariant locale
+        /// - result: set to the earliest moment where `text` holds none
+        try_parse(text: string?, provider: Ghul.FormatProvider?, result: DateTime ref) -> bool static is
+            if text? then
+                try
+                    result! = DateTime.parse(text)
+                    return true
+                catch e: Ghul.Exception
+                yrt
+            fi
+
+            result! = DateTime(0L)
+            return false
+        si
+    si
 si
 
 namespace Ghul.Internal is
