@@ -5,6 +5,7 @@ use Time.DateTime
 use Time.DateTimeKind
 use Time.DayOfWeek
 use Time.TimeSpan
+use Ghul.parse
 
 entry() is
     let d = DateTime(2026, 9, 25, 13, 4, 5)
@@ -33,6 +34,7 @@ entry() is
     write_line("{DateTime(1792, 9, 22).day_of_week == DayOfWeek.SATURDAY} {DateTime(1, 1, 1).day_of_week == DayOfWeek.MONDAY} {DateTime.min_value.ticks} {DateTime.max_value.ticks}")
 
     write_line("{DateTime.parse("2026-03-21")} {DateTime.parse("2026-03-21 10:11:12")} {DateTime.parse("2026-03-21T10:11:12.5")} {DateTime.parse("03/21/2026")}")
+    write_line("{parse[DateTime]("2026-03-21")} {parse[DateTime]("not a date")}")
     write_line("{DateTime(2026, 9, 21, 12, 0, 0, DateTimeKind.UTC).kind == DateTimeKind.UTC} {d.kind == DateTimeKind.UNSPECIFIED} {DateTime.parse("2026-03-21T10:11:12Z").kind == DateTimeKind.UTC}")
 
     let t = TimeSpan(1, 2, 3, 4)
