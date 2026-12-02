@@ -117,6 +117,16 @@ jobs:
         echo "Output: \"${STDOUT}\""
         test "${STDOUT}" = "Hello ghūl world!"
 
+    - name: Verify GhulGlobalNamespace only warns
+      working-directory: integration-tests
+      run: |
+        rm -rf bin obj
+        OUTPUT=$(dotnet build -p:GhulGlobalNamespace=true)
+        echo "${OUTPUT}"
+        echo "${OUTPUT}" | grep -q "warning GHUL1005"
+        rm -rf bin obj
+        dotnet build
+
     - name: Verify default Debug build produces a PDB
       working-directory: integration-tests
       run: test -f bin/Debug/net10.0/tests.pdb
