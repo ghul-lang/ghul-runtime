@@ -7,7 +7,7 @@ use Ghul.Internal.HOST_INBOX
 // process alive. The test runs itself as a child that starts a minute's
 // operation and ends, under a timeout that a child kept alive would hit.
 
-describe(result: Ghul.Result[Process.Output, Process.Error]) -> string =>
+describe(result: Ghul.Result[Process.Output, IO.Error]) -> string =>
     if let ran: Ghul.Result.OK = result then
         "exit {ran.value.exit_code}: {ran.value.output.trim()}"
     else

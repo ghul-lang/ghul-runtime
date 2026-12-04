@@ -122,7 +122,20 @@ let text = Json.write(doc)
 
 ### Processes and the environment - `Process`, `Ghul.Environment`
 
-`Process.run` runs a program and answers a future of a `Ghul.Result`: `OK` with the program's exit code and everything it wrote, whatever the exit code, or `ERROR` with a `Process.Error` saying why it could not start. Each library area's failures implement `Ghul.Error`. `Ghul.Environment`, the type of an `entry` function's `env` parameter, is a live view of the process environment that can also end the process with `exit`.
+`Process.run` runs a program and answers a future of a `Ghul.Result`: `OK` with the program's exit code and everything it wrote, whatever the exit code, or `ERROR` with an `IO.Error` saying why it could not start. `IO.Error` is the one failure type of `IO`, `Net` and `Process`, and each library area's failures implement `Ghul.Error`. `Ghul.Environment`, the type of an `entry` function's `env` parameter, is a live view of the process environment that can also end the process with `exit`.
+
+A `Process.Command` says what to start: a program, its arguments, and optionally a directory, environment changes, and how each standard stream is connected. It is a value, and each of its methods answers a new command. `Process.start(command)` answers a running `Process.Child` whose `input` is an `IO.Sender` and whose `output` and `error` are `IO.Receiver`s, the same traits a `Net.Tcp.Connection` implements. `exited` completes with its exit status, `wait(milliseconds)` gives up after a time, and `kill`, `kill_tree` and disposing of it end it. `Process.run(command)` and `Process.run(command, input, timeout_milliseconds)` run a command to its end and collect what it wrote. `start` runs on .NET for now; llvm and wasm answer `IO.Error.UNSUPPORTED`.
+
+```ghul
+let child = use (await Process.start(Process.Command("sort", [])))!
+
+await child.input.send_line("pear")!
+await child.input.send_line("apple")!
+await child.input.close_sending()!
+
+write_line(await child.output.receive_all()!)
+write_line("exit {await child.exited}")
+```
 
 ```ghul
 let result = await Process.run("git", ["--version"])

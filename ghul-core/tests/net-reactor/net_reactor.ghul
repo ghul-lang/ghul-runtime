@@ -13,8 +13,8 @@ pair() -> Concurrency.Future[(Tcp.Connection, Tcp.Connection)] is
     return (await accepted!, client)
 si
 
-error_of[T](result: Ghul.Result[T, Net.Error]) -> string =>
-    if let failed: Ghul.Result.ERROR[T, Net.Error] = result then "{failed.error}" else "succeeded" fi
+error_of[T](result: Ghul.Result[T, IO.Error]) -> string =>
+    if let failed: Ghul.Result.ERROR[T, IO.Error] = result then "{failed.error}" else "succeeded" fi
 
 collect_then_connect(port: int) -> Concurrency.Future is
     await Concurrency.sleep(30)

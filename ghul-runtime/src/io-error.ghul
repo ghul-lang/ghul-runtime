@@ -1,0 +1,50 @@
+namespace IO is
+    /// Why an operation on a connection, a started program or one of their
+    /// streams failed. Every failure a program is expected to handle is one
+    /// of these, and each operation fails with only some of them; a bug,
+    /// such as starting a second receive while one waits, throws instead.
+    union Error: Ghul.Error is
+        /// There is no such program, or no address for a host name. `name`
+        /// is what was looked for.
+        NOT_FOUND(name: string)
+
+        /// The program may not run, or the endpoint may not be used, such
+        /// as a port below 1024. `name` is the program, or the endpoint
+        /// written out.
+        PERMISSION_DENIED(name: string)
+
+        /// Nothing is listening at the endpoint.
+        REFUSED(endpoint: Net.Endpoint)
+
+        /// There is no route to the endpoint's host or network.
+        UNREACHABLE(endpoint: Net.Endpoint)
+
+        /// The system gave up waiting for the endpoint to answer.
+        TIMED_OUT(endpoint: Net.Endpoint)
+
+        /// Something else is already listening at the endpoint.
+        ADDRESS_IN_USE(endpoint: Net.Endpoint)
+
+        /// The other end went away while in use: the peer reset or
+        /// abandoned the connection, or the program closed its standard
+        /// input or ended before what was sent to it arrived.
+        BROKEN
+
+        /// This program cannot do this where it runs, such as open a
+        /// connection or start a program in a browser; `message` says what
+        /// is missing.
+        UNSUPPORTED(message: string)
+
+        /// The program closed the listener, connection or stream the
+        /// operation was waiting on, or had closed it before the operation
+        /// started.
+        CLOSED
+
+        /// A line is longer than `maximum`, the most `receive_line` was
+        /// told to take. What arrived of it stays in the stream's `input`.
+        LINE_TOO_LONG(maximum: int)
+
+        /// Any other failure, in the system's words.
+        OTHER(message: string)
+    si
+si

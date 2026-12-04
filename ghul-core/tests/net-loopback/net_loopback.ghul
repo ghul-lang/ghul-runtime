@@ -12,8 +12,8 @@ pair() -> Concurrency.Future[(Tcp.Connection, Tcp.Connection)] is
     return (await accepted!, client)
 si
 
-error_of[T](result: Ghul.Result[T, Net.Error]) -> string =>
-    if let failed: Ghul.Result.ERROR[T, Net.Error] = result then "{failed.error}" else "succeeded" fi
+error_of[T](result: Ghul.Result[T, IO.Error]) -> string =>
+    if let failed: Ghul.Result.ERROR[T, IO.Error] = result then "{failed.error}" else "succeeded" fi
 
 each_way() -> Concurrency.Future is
     let (server, client) = await pair()
@@ -55,18 +55,16 @@ line_limit() -> Concurrency.Future is
     use server
     use client
 
-    server.max_line_length = 5
-
     await client.send("12345\r\n12345\n")!
-    write_line("line limit: at the maximum: {await server.receive_line()!} {await server.receive_line()!}")
+    write_line("line limit: at the maximum: {await server.receive_line(5)!} {await server.receive_line(5)!}")
 
     await client.send_line("123456")!
-    write_line("line limit: one over: {error_of(await server.receive_line())}")
-    write_line("line limit: again: {error_of(await server.receive_line())}, {server.input.count} bytes kept")
+    write_line("line limit: one over: {error_of(await server.receive_line(5))}")
+    write_line("line limit: again: {error_of(await server.receive_line(5))}, {server.input.count} bytes kept")
     server.input.take(server.input.count)
 
     await client.send("1234567")!
-    write_line("line limit: no line feed yet: {error_of(await server.receive_line())}")
+    write_line("line limit: no line feed yet: {error_of(await server.receive_line(5))}")
     server.input.take(server.input.count)
 
     await client.send_line("after")!
@@ -77,8 +75,6 @@ long_lines() -> Concurrency.Future is
     let (server, client) = await pair()
     use server
     use client
-
-    write_line("long lines: default maximum {server.max_line_length}")
 
     let piece = repeat(97ub, 1000) |> ARRAY()
     let receiving = server.receive_line()
@@ -98,12 +94,10 @@ long_lines() -> Concurrency.Future is
     await sending!
     server.input.take(server.input.count)
 
-    server.max_line_length = 2 * 1024 * 1024
-
     client.output.put(over)
     client.output.put_line("")
     sending = client.flush()
-    write_line("long lines: with a larger maximum: {(await server.receive_line()!)?.length}")
+    write_line("long lines: with a larger maximum: {(await server.receive_line(2 * 1024 * 1024)!)?.length}")
     await sending!
 si
 
@@ -146,8 +140,8 @@ every_interface() -> Concurrency.Future is
     // has, the listener answers there too.
     let attempt = await Tcp.connect(Endpoint(Address.LOOPBACK_V6, port))
 
-    if let failed: Ghul.Result.ERROR[Tcp.Connection, Net.Error] = attempt then
-        write_line("every interface: version 6 answered or absent: {failed.error =~ Net.Error.UNREACHABLE(Endpoint(Address.LOOPBACK_V6, port))}")
+    if let failed: Ghul.Result.ERROR[Tcp.Connection, IO.Error] = attempt then
+        write_line("every interface: version 6 answered or absent: {failed.error =~ IO.Error.UNREACHABLE(Endpoint(Address.LOOPBACK_V6, port))}")
     else
         let six = use attempt!
         let six_server = use await listener.accept()!
@@ -190,11 +184,11 @@ failures() -> Concurrency.Future is
     closed.close()
 
     let refused = error_of(await Tcp.connect(endpoint))
-    write_line("refused: {refused =~ "{Net.Error.REFUSED(endpoint)}"}")
+    write_line("refused: {refused =~ "{IO.Error.REFUSED(endpoint)}"}")
 
     let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
     let in_use = error_of(await Tcp.listen(listener.endpoint))
-    write_line("in use: {in_use =~ "{Net.Error.ADDRESS_IN_USE(listener.endpoint)}"}")
+    write_line("in use: {in_use =~ "{IO.Error.ADDRESS_IN_USE(listener.endpoint)}"}")
 
     // .invalid is reserved never to resolve
     write_line("not found: {error_of(await Tcp.connect("no-such-host.invalid", 80))}")

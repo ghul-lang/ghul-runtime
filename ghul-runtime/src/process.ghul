@@ -3,10 +3,13 @@ namespace Process is
     use Collections.LIST
     use Concurrency.Future
 
+    use Error = IO.Error
+
     /// What a program run with `run` did: its exit status and everything it
     /// wrote to standard output and standard error. A program that ran and
-    /// failed is still an `Output`; its failure is its `exit_code`.
-    class Output(exit_code: int, output: string, error: string) is
+    /// failed is still an `Output`; its failure is its `exit_code`, and a
+    /// program that outlasted a `run`'s timeout says so in `timed_out`.
+    class Output(exit_code: int, output: string, error: string, timed_out: bool) is
         /// The program's exit status. A program killed by a signal has 128
         /// plus the signal's number, as .NET reports it.
         exit_code: int
@@ -16,19 +19,11 @@ namespace Process is
 
         /// Everything the program wrote to standard error.
         error: string
-    si
 
-    /// Why `run` could not start a program.
-    union Error: Ghul.Error is
-        /// There is no program by that name, or none on the `PATH`.
-        NOT_FOUND(program: string)
-
-        /// The program exists but is not allowed to run.
-        PERMISSION_DENIED(program: string)
-
-        /// The program could not be started for another reason, which
-        /// `message` gives.
-        OTHER(message: string)
+        /// Whether the program outlasted the timeout `run` was given, so it
+        /// and every program it started were killed. `output` and `error`
+        /// hold what it wrote until then.
+        timed_out: bool
     si
 
     /// Runs `file_name` with `arguments`, sharing this process's standard
@@ -71,7 +66,7 @@ namespace Process is
 
             await started.wait_for_exit_async(System.Threading.CancellationToken.none)
 
-            return Ghul.Result.OK[Output, Error](Output(started.exit_code, await output, await error))
+            return Ghul.Result.OK[Output, Error](Output(started.exit_code, await output, await error, false))
         fi
 
         return Ghul.Result.ERROR[Output, Error](failure ?? Error.OTHER("Could not start {file_name}"))
@@ -115,7 +110,7 @@ namespace Ghul.Internal is
     use Concurrency.Future
 
     use Output = Process.Output
-    use Error = Process.Error
+    use Error = IO.Error
 
     // What Process.run needs from the host.
     class PROCESS_HOST is
@@ -165,7 +160,7 @@ namespace Ghul.Internal is
                 return Ghul.Result.ERROR[Output, Error](Error.OTHER("Could not start {file_name}"))
             fi
 
-            return Ghul.Result.OK[Output, Error](Output(exit_code, output() ?? "", error() ?? ""))
+            return Ghul.Result.OK[Output, Error](Output(exit_code, output() ?? "", error() ?? "", false))
         si
 
         // Runs the program in the host inbox's helper, so the caller's
@@ -204,7 +199,7 @@ namespace Ghul.Internal is
                 let output = await _read_all(handle, 0)
                 let error = await _read_all(handle, 1)
 
-                return Ghul.Result.OK[Output, Error](Output(int.parse(parts[1]), output, error))
+                return Ghul.Result.OK[Output, Error](Output(int.parse(parts[1]), output, error, false))
             finally
                 release(handle)
             yrt

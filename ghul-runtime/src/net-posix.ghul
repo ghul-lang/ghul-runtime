@@ -10,7 +10,7 @@ namespace Ghul.Internal is
 
     use Address = Net.Address
     use Endpoint = Net.Endpoint
-    use Error = Net.Error
+    use Error = IO.Error
 
     // The C library's sockets, and the numbers Linux gives their constants
     // on every architecture the llvm target builds for.
@@ -144,15 +144,15 @@ namespace Ghul.Internal is
         // A buffer large enough for any socket address.
         address_buffer() -> ARRAY[ubyte] static => LIST[ubyte](Ghul.Pipes.repeat(0ub, 128)).to_array()
 
-        // The failure errno `code` reports at `endpoint` as a Net.Error.
+        // The failure errno `code` reports at `endpoint` as an IO.Error.
         failure(code: int, endpoint: Endpoint) -> Error static =>
             case code
             when 111 then Error.REFUSED(endpoint)
             when 100, 101, 113 then Error.UNREACHABLE(endpoint)
             when 110 then Error.TIMED_OUT(endpoint)
             when 98, 99 then Error.ADDRESS_IN_USE(endpoint)
-            when 1, 13 then Error.PERMISSION_DENIED(endpoint)
-            when 32, 102, 103, 104, 108 then Error.RESET
+            when 1, 13 then Error.PERMISSION_DENIED("{endpoint}")
+            when 32, 102, 103, 104, 108 then Error.BROKEN
             when 125 then Error.CLOSED
             else Error.OTHER(Ghul.Interop.error_text(code))
             esac
@@ -170,7 +170,7 @@ namespace Ghul.Internal is
                 // EAI_NONAME, EAI_AGAIN, EAI_NODATA: the name is unknown,
                 // or no server could say what it names.
                 if code == -2 \/ code == -3 \/ code == -5 then
-                    return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                    return Result.ERROR[ARRAY[Address], Error](Error.NOT_FOUND(host))
                 fi
 
                 return Result.ERROR[ARRAY[Address], Error](Error.OTHER(gai_strerror(code) ?? "name lookup failed with code {code}"))
@@ -201,7 +201,7 @@ namespace Ghul.Internal is
             freeaddrinfo(list)
 
             if addresses.count == 0 then
-                return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                return Result.ERROR[ARRAY[Address], Error](Error.NOT_FOUND(host))
             fi
 
             return Result.OK[ARRAY[Address], Error](addresses.to_array())
