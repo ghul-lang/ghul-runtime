@@ -1,16 +1,16 @@
 namespace Ghul is
     partial string is
         /// The number of UTF-16 code units the string holds.
-        length: int => _string_length(self)
+        length: int pure => _string_length(self)
 
         /// The number of UTF-16 code units the string holds: the same as
         /// `length`.
-        count: int => _string_length(self)
+        count: int pure => _string_length(self)
 
         /// The UTF-16 code unit at `index`.
         ///
         /// - index: the position of the code unit, from 0
-        [index: int]: char => _string_char_at(self, index)
+        [index: int]: char pure => _string_char_at(self, index)
 
         /// Whether `other` holds the same code units.
         ///
