@@ -314,11 +314,21 @@ namespace Process is
     start(command: Command) -> Future[Result[Child, Error]] => Ghul.Internal.DOTNET_PROCESS.start(command)
 
     /// Starts `command` and answers the running program at once; it runs
-    /// while the caller's other tasks go on. On llvm and wasm this answers
+    /// while the caller's other tasks go on. On Linux before 5.3, which
+    /// has no `pidfd_open`, this answers `IO.Error.UNSUPPORTED`.
+    ///
+    /// - command: what to start
+    @IF.llvm()
+    start(command: Command) -> Future[Result[Child, Error]] is
+        return Ghul.Internal.POSIX_PROCESS.start(command)
+    si
+
+    /// Starts `command` and answers the running program at once; it runs
+    /// while the caller's other tasks go on. On wasm this answers
     /// `IO.Error.UNSUPPORTED` for now.
     ///
     /// - command: what to start
-    @IF.not.dotnet()
+    @IF.wasm()
     start(command: Command) -> Future[Result[Child, Error]] is
         return Result.ERROR[Child, Error](Error.UNSUPPORTED("starting a program with streams is not available on this target yet"))
     si

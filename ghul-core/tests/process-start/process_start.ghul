@@ -1,0 +1,134 @@
+use default
+
+use Process.Command
+
+// Process.start on llvm: the same cases as the runtime's .NET tests, and
+// more than a pipe holds on both streams at once, and a write to a
+// program that has ended.
+
+error_of[T](result: Ghul.Result[T, IO.Error]) -> string =>
+    if let failed: Ghul.Result.ERROR[T, IO.Error] = result then "{failed.error}" else "succeeded" fi
+
+lines_both_ways() -> Concurrency.Future is
+    let child = use (await Process.start(Command("cat", [])))!
+
+    await child.input.send_line("one")!
+    let one = await child.output.receive_line()!
+    await child.input.send_line("two")!
+    let two = await child.output.receive_line()!
+    await child.input.close_sending()!
+
+    write_line("lines: {one} {two}, then {await child.output.receive_line()!}, exit {await child.exited}")
+si
+
+streams_apart() -> Concurrency.Future is
+    let child = use (await Process.start(Command("/bin/sh", ["-c", "printf out; printf err >&2; exit 3"])))!
+
+    write_line("apart: {await child.output.receive_all()!} {await child.error.receive_all()!} {await child.exited} {child.exit_code}")
+si
+
+directory_and_environment() -> Concurrency.Future is
+    let command =
+        Command("/bin/sh", ["-c", "pwd; printf '%s|%s' \"$GHUL_SET\" \"${{HOME-gone}}\""])
+            .in_directory("/")
+            .with_variable("GHUL_SET", "set")
+            .without_variable("HOME")
+
+    let child = use (await Process.start(command))!
+
+    write_line("setting: {(await child.output.receive_all()!).replace("\n", " ")}")
+si
+
+not_found() -> Concurrency.Future is
+    write_line("missing directory: {error_of(await Process.start(Command("pwd", []).in_directory("/ghul-no-such-directory")))}")
+    write_line("missing program: {error_of(await Process.start(Command("ghul-no-such-program", [])))}")
+si
+
+not_piped() -> Concurrency.Future is
+    let command = Command("/bin/sh", ["-c", "cat; printf out; printf err >&2"]).without_input().discarding_output().discarding_error()
+    let child = use (await Process.start(command))!
+
+    write_line("not piped: '{await child.output.receive_all()!}' '{await child.error.receive_all()!}' {error_of(await child.input.send_line("ignored"))} {await child.exited}")
+si
+
+shared() -> Concurrency.Future is
+    let child = use (await Process.start(Command("true", []).sharing_input().sharing_output().sharing_error()))!
+
+    write_line("shared: '{await child.output.receive_all()!}' {error_of(await child.input.send_line("ignored"))} {await child.exited}")
+si
+
+both_streams_full() -> Concurrency.Future is
+    // Each stream gets far more than a pipe holds, so the program stops
+    // unless both are read at once.
+    let child = use (await Process.start(Command("/bin/sh", ["-c", "head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2; head -c 300000 /dev/zero"])))!
+
+    let output = child.output.receive_all()
+    let error = child.error.receive_all()
+
+    write_line("full: {(await output)!.length} {(await error)!.length} {await child.exited}")
+si
+
+write_after_exit() -> Concurrency.Future is
+    let child = use (await Process.start(Command("true", [])))!
+    await child.exited
+
+    let big = repeat("x", 200000) |> string()
+    write_line("write after exit: {error_of(await child.input.send(big))}")
+si
+
+wait_and_kill() -> Concurrency.Future is
+    let child = use (await Process.start(Command("sleep", ["30"])))!
+
+    let early = await child.wait(50)
+    let before = child.exit_code
+
+    child.kill()
+
+    write_line("wait and kill: {early} {before} {await child.wait(10000)} {child.exit_code}")
+si
+
+kill_tree() -> Concurrency.Future is
+    let child = use (await Process.start(Command("/bin/sh", ["-c", "sleep 30 & echo started; wait"])))!
+
+    let started = await child.output.receive_line()!
+
+    child.kill_tree()
+
+    let ended = (await child.wait(10000))?
+
+    // The grandchild held the output pipe open; with it gone too, the
+    // output ends.
+    write_line("kill tree: {started} {ended} {await child.output.receive_line()!}")
+si
+
+dispose_kills() -> Concurrency.Future is
+    let child = (await Process.start(Command("sleep", ["30"])))!
+    let exited = child.exited
+
+    child.dispose()
+
+    write_line("dispose: {await exited}")
+si
+
+run_with_input() -> Concurrency.Future is
+    let output = (await Process.run(Command("/bin/sh", ["-c", "cat; printf err >&2; exit 2"]), "in\nput", 10000))!
+
+    write_line("run: {output.output.replace("\n", "/")} {output.error} {output.exit_code} {output.timed_out}")
+
+    let timed = (await Process.run(Command("/bin/sh", ["-c", "printf before; sleep 30"]), "", 200))!
+
+    write_line("timeout: {timed.timed_out} {timed.output}")
+si
+
+await lines_both_ways()
+await streams_apart()
+await directory_and_environment()
+await not_found()
+await not_piped()
+await shared()
+await both_streams_full()
+await write_after_exit()
+await wait_and_kill()
+await kill_tree()
+await dispose_kills()
+await run_with_input()
