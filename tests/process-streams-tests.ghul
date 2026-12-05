@@ -100,6 +100,19 @@ namespace Tests is
         si
 
         @Test()
+        start_a_program_sharing_all_three_streams() is
+            run(() is
+                let command = Command("true", []).sharing_input().sharing_output().sharing_error()
+                let child = use (await Process.start(command))!
+
+                are_equal("", await child.output.receive_all()!)
+                are_equal("", await child.error.receive_all()!)
+                _is_closed(await child.input.send_line("ignored"))
+                are_equal(0, await child.exited)
+            si)
+        si
+
+        @Test()
         answer_null_from_wait_while_the_program_runs_and_end_it_with_kill() is
             run(() is
                 let child = use (await Process.start(Command("sleep", ["30"])))!

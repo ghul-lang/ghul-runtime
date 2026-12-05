@@ -501,8 +501,8 @@ namespace Ghul.Internal is
             let process = started
 
             let input: IO.Sender = _sender(process, command.input)
-            let output: IO.Receiver = _receiver(process.standard_output.base_stream, command.output, command.output == Stream.PIPED)
-            let error: IO.Receiver = _receiver(process.standard_error.base_stream, command.error, command.error == Stream.PIPED)
+            let output: IO.Receiver = _receiver(process, command.output, true)
+            let error: IO.Receiver = _receiver(process, command.error, false)
 
             return Result.OK[Child, Error](Child(DOTNET_CHILD_HANDLE(process, input, output, error)))
         si
@@ -517,14 +517,21 @@ namespace Ghul.Internal is
             return NO_SENDER()
         si
 
-        // `pipe` is only read when the stream is redirected.
-        _receiver(pipe: IO.Stream, stream: Stream, piped: bool) -> IO.Receiver static is
-            if piped then
-                return DOTNET_PIPE_RECEIVER(pipe)
-            elif stream == Stream.NOTHING then
-                // Drained and dropped, so a program writing a lot can't stop.
-                Concurrency.detach(pipe.copy_to_async(IO.Stream.null))
+        // A shared stream was not redirected, and .NET throws on reading
+        // the process's standard output or error then.
+        _receiver(process: System.Diagnostics.Process, stream: Stream, standard_output: bool) -> IO.Receiver static is
+            if stream == Stream.SHARED then
+                return NO_RECEIVER()
             fi
+
+            let pipe = if standard_output then process.standard_output.base_stream else process.standard_error.base_stream fi
+
+            if stream == Stream.PIPED then
+                return DOTNET_PIPE_RECEIVER(pipe)
+            fi
+
+            // Drained and dropped, so a program writing a lot can't stop.
+            Concurrency.detach(pipe.copy_to_async(IO.Stream.null))
 
             return NO_RECEIVER()
         si
