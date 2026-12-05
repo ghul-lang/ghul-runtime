@@ -1,0 +1,223 @@
+@@IF.llvm()
+
+namespace Ghul.Internal is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use Ghul.Interop.elements
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+
+    // The C library's calls the process streams need beyond POSIX_IO's.
+    class POSIX_PIPES is
+        EPIPE: int static => 32
+
+        @extern("libc", "writev", errno = -1)
+        writev(fd: int, vector: IOVEC ref, count: int) -> Result[long, int] static
+    si
+
+    @layout("c")
+    struct IOVEC is
+        base: word field public
+        length: word field public
+
+        init(base: word, length: word) is
+            self.base = base
+            self.length = length
+        si
+    si
+
+    // One end of a non-blocking pipe. Each operation is tried at once, and
+    // where the pipe is not ready, tried again once the reactor says it is.
+    // Operations answer an errno on failure.
+    class PIPE_END: DESCRIPTOR is
+        init(fd: int) is
+            super.init(fd)
+        si
+
+        // Reads into `buffer`, answering how many bytes arrived: 0 once the
+        // other end is closed.
+        read(buffer: ARRAY[ubyte]) -> Future[Result[int, int]] is
+            do
+                if closed then
+                    return Result.ERROR[int, int](POSIX_IO.ECANCELED)
+                fi
+
+                let got = POSIX_IO.read(fd, buffer, word(buffer.count))
+
+                if let failed: Result.ERROR[long, int] = got then
+                    if failed.error == POSIX_IO.EAGAIN \/ failed.error == POSIX_IO.EINTR then
+                        let failure = await REACTOR.ready(self, POSIX_IO.POLLIN)
+
+                        if failure != 0 then
+                            return Result.ERROR[int, int](failure)
+                        fi
+                    else
+                        return Result.ERROR[int, int](failed.error)
+                    fi
+                else
+                    return Result.OK[int, int](int(got!))
+                fi
+            od
+        si
+
+        // Writes `count` of `bytes` from `index`, answering how many were
+        // written before a failure, if one stopped it, and the failure.
+        write(bytes: ARRAY[ubyte], index: int, count: int) -> Future[(sent: int, failure: int)] is
+            let sent mut = 0
+
+            while sent < count do
+                if closed then
+                    return (sent, POSIX_IO.ECANCELED)
+                fi
+
+                let vector mut = IOVEC(elements(bytes) + word(index + sent), word(count - sent))
+                let result = POSIX_PIPES.writev(fd, vector ref, 1)
+
+                if let failed: Result.ERROR[long, int] = result then
+                    if failed.error == POSIX_IO.EAGAIN \/ failed.error == POSIX_IO.EINTR then
+                        let failure = await REACTOR.ready(self, POSIX_IO.POLLOUT)
+
+                        if failure != 0 then
+                            return (sent, failure)
+                        fi
+                    else
+                        return (sent, failed.error)
+                    fi
+                else
+                    sent = sent + int(result!)
+                fi
+            od
+
+            return (sent, 0)
+        si
+    si
+
+    // The reading end of a pipe from a started program.
+    class POSIX_PIPE_RECEIVER: IO.Receiver is
+        _pipe: PIPE_END
+        _buffer: ARRAY[ubyte]
+        _receiving: bool
+
+        input: IO.Bytes public
+
+        init(pipe: PIPE_END) is
+            _pipe = pipe
+            _buffer = LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
+            input = IO.Bytes()
+        si
+
+        receive() -> Future[Result[int, Error]] is
+            if _pipe.closed then
+                return Result.ERROR[int, Error](Error.CLOSED)
+            fi
+
+            if _receiving then
+                throw Ghul.InvalidOperationException("a receive is already waiting on this stream")
+            fi
+
+            _receiving = true
+
+            try
+                let got = await _pipe.read(_buffer)
+
+                if let failed: Result.ERROR[int, int] = got then
+                    if failed.error == POSIX_IO.ECANCELED \/ _pipe.closed then
+                        return Result.ERROR[int, Error](Error.CLOSED)
+                    fi
+
+                    return Result.ERROR[int, Error](Error.OTHER(Ghul.Interop.error_text(failed.error)))
+                fi
+
+                let count = got!
+
+                input.put(_buffer, 0, count)
+
+                return Result.OK[int, Error](count)
+            finally
+                _receiving = false
+            yrt
+        si
+
+        receive_line() -> Future[Result[string?, Error]] => STREAMS.receive_line(self, STREAMS.DEFAULT_MAX_LINE_LENGTH)
+        receive_line(max_length: int) -> Future[Result[string?, Error]] => STREAMS.receive_line(self, max_length)
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] => STREAMS.receive_bytes(self, count)
+        receive_all() -> Future[Result[string, Error]] => STREAMS.receive_all(self)
+
+        close() is
+            _pipe.close()
+        si
+    si
+
+    // The writing end of the pipe to a started program's standard input.
+    class POSIX_PIPE_SENDER: IO.Sender is
+        _pipe: PIPE_END
+        _sending: bool
+
+        output: IO.Bytes public
+
+        init(pipe: PIPE_END) is
+            _pipe = pipe
+            output = IO.Bytes()
+        si
+
+        flush() -> Future[Result[unit, Error]] is
+            if _pipe.closed then
+                return Result.ERROR[unit, Error](Error.CLOSED)
+            fi
+
+            if _sending then
+                throw Ghul.InvalidOperationException("a send is already waiting on this stream")
+            fi
+
+            _sending = true
+
+            let bytes = output.take(output.count)
+
+            try
+                let (sent, failure) = await _pipe.write(bytes, 0, bytes.count)
+
+                if failure == 0 then
+                    return Result.OK[unit, Error](unit())
+                fi
+
+                // What was not sent goes back to the front of `output`,
+                // ahead of anything put there while the send waited.
+                let added = output.take(output.count)
+                output.put(bytes, sent, bytes.count - sent)
+                output.put(added)
+
+                if failure == POSIX_IO.ECANCELED \/ _pipe.closed then
+                    return Result.ERROR[unit, Error](Error.CLOSED)
+                elif failure == POSIX_PIPES.EPIPE then
+                    return Result.ERROR[unit, Error](Error.BROKEN)
+                fi
+
+                return Result.ERROR[unit, Error](Error.OTHER(Ghul.Interop.error_text(failure)))
+            finally
+                _sending = false
+            yrt
+        si
+
+        send(text: string) -> Future[Result[unit, Error]] => STREAMS.send(self, text)
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] => STREAMS.send(self, bytes)
+        send_line(text: string) -> Future[Result[unit, Error]] => STREAMS.send_line(self, text)
+
+        close_sending() -> Future[Result[unit, Error]] is
+            let flushed = await flush()
+
+            if let failed: Result.ERROR[unit, Error] = flushed then
+                return flushed
+            fi
+
+            close()
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        close() is
+            _pipe.close()
+        si
+    si
+si

@@ -19,8 +19,10 @@ namespace Ghul.Internal is
         EAGAIN: int static => 11
         ECANCELED: int static => 125
 
-        @extern("libc", "close")
-        close(fd: int) -> int static
+        // read, write and close are declared as ghul-core declares them,
+        // since two declarations of one C function must agree.
+        @extern("libc", "close", errno = -1)
+        close(fd: int) -> Result[int, int] static
 
         @extern("libc", "poll", errno = -1)
         poll(fds: word, count: ulong, timeout: int) -> Result[int, int] static
@@ -28,11 +30,11 @@ namespace Ghul.Internal is
         @extern("libc", "pipe2", errno = -1)
         pipe(ends: PIPE_ENDS ref, flags: int) -> Result[int, int] static
 
-        @extern("libc", "read")
-        read(fd: int, bytes: ARRAY[ubyte], count: word) -> long static
+        @extern("libc", "read", errno = -1)
+        read(fd: int, bytes: ARRAY[ubyte], count: word) -> Result[long, int] static
 
-        @extern("libc", "write")
-        write(fd: int, bytes: ARRAY[ubyte], count: word) -> long static
+        @extern("libc", "write", errno = -1)
+        write(fd: int, bytes: ARRAY[ubyte], count: word) -> Result[long, int] static
     si
 
     @layout("c")
@@ -75,7 +77,7 @@ namespace Ghul.Internal is
 
             _closed = true
             REACTOR.cancel(self)
-            POSIX_IO.close(fd)
+            let _ = POSIX_IO.close(fd)
         si
     si
 
@@ -255,7 +257,7 @@ namespace Ghul.Internal is
 
         // Wakes the reactor so it waits for the watches as they now are.
         _poke() is
-            POSIX_IO.write(_wake.write, [1ub], 1w)
+            let _ = POSIX_IO.write(_wake.write, [1ub], 1w)
         si
 
         _loop() is
@@ -288,7 +290,7 @@ namespace Ghul.Internal is
                 fi
 
                 if fds[0].revents != 0s then
-                    while POSIX_IO.read(_wake.read, drain, 64w) > 0L do
+                    while (POSIX_IO.read(_wake.read, drain, 64w) ?? 0L) > 0L do
                     od
                 fi
 

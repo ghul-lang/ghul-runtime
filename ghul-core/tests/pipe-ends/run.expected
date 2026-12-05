@@ -1,0 +1,5 @@
+first second
+received 1048576 of 1048576, same: true
+after the end: null
+receive after close: Error.CLOSED
+send after close: Error.CLOSED

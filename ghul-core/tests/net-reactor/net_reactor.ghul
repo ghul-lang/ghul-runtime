@@ -88,7 +88,7 @@ closed_underneath() -> Concurrency.Future is
     await connecting!
 
     let pending = server.receive(LIST[ubyte](repeat(0ub, 16)).to_array())
-    Ghul.Internal.POSIX_IO.close(server.fd)
+    let _ = Ghul.Internal.POSIX_IO.close(server.fd)
 
     // A second wait wakes the reactor, which then polls the closed
     // descriptor. Closing it also ends the stream the client receives.
