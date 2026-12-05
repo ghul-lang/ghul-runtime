@@ -194,11 +194,15 @@ namespace Process is
         si
 
         // Ends the program, and with `whole_tree`, every program it started.
-        // Ending one that has already ended does nothing.
-        kill(whole_tree: bool)
+        // Ending one that has already ended does nothing. Each subclass
+        // overrides it; these bodies are only what a build with no subclass
+        // calls.
+        kill(whole_tree: bool) is
+        si
 
         // Lets go of the pipes and anything else held for the program.
-        release()
+        release() is
+        si
     si
 
     /// A started program. Disposing of it closes this end of its pipes and
