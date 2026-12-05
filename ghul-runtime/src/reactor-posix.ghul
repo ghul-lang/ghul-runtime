@@ -1,0 +1,325 @@
+@@IF.llvm()
+
+namespace Ghul.Internal is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use Ghul.Interop.elements
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    // The C library's calls on any descriptor, and the numbers Linux gives
+    // their constants on every architecture the llvm target builds for.
+    class POSIX_IO is
+        POLLIN: short static => 1s
+        POLLOUT: short static => 4s
+        O_NONBLOCK: int static => 0x800
+        O_CLOEXEC: int static => 0x80000
+
+        EINTR: int static => 4
+        EAGAIN: int static => 11
+        ECANCELED: int static => 125
+
+        @extern("libc", "close")
+        close(fd: int) -> int static
+
+        @extern("libc", "poll", errno = -1)
+        poll(fds: word, count: ulong, timeout: int) -> Result[int, int] static
+
+        @extern("libc", "pipe2", errno = -1)
+        pipe(ends: PIPE_ENDS ref, flags: int) -> Result[int, int] static
+
+        @extern("libc", "read")
+        read(fd: int, bytes: ARRAY[ubyte], count: word) -> long static
+
+        @extern("libc", "write")
+        write(fd: int, bytes: ARRAY[ubyte], count: word) -> long static
+    si
+
+    @layout("c")
+    struct POLLFD is
+        fd: int field public
+        events: short field public
+        revents: short field public
+
+        init(fd: int, events: short) is
+            self.fd = fd
+            self.events = events
+        si
+    si
+
+    @layout("c")
+    struct PIPE_ENDS is
+        read: int field public
+        write: int field public
+
+        init() is si
+    si
+
+    // A descriptor the reactor can wait on. Closing it hands each wait on
+    // it back to find it closed, then closes the descriptor.
+    class DESCRIPTOR is
+        fd: int public
+        _closed: bool
+
+        // Whether close has been called.
+        closed: bool => _closed
+
+        init(fd: int) is
+            self.fd = fd
+        si
+
+        close() is
+            if _closed then
+                return
+            fi
+
+            _closed = true
+            REACTOR.cancel(self)
+            POSIX_IO.close(fd)
+        si
+    si
+
+    // One wait for a descriptor to become ready: what to wait for, and what
+    // hands the readiness to the thread that waits. `failure` is the errno
+    // the reactor failed with, set before `deliver` runs; 0 means ready.
+    class WATCH is
+        descriptor: DESCRIPTOR public
+        events: short public
+        deliver: () -> void public
+        failure: int public
+
+        init(descriptor: DESCRIPTOR, events: short, deliver: () -> void) is
+            self.descriptor = descriptor
+            self.events = events
+            self.deliver = deliver
+        si
+    si
+
+    // The one thread that waits for every descriptor of the process to become
+    // ready, and hands each readiness to the thread whose wait it is. It
+    // starts with the first wait, and is counted as a running thread only
+    // while it holds a wait, so a thread waiting on a descriptor waits for it,
+    // and an idle reactor neither keeps the program from ending nor hides
+    // a wait nothing can complete.
+    class REACTOR is
+        _lock: LOCK
+        _watches: LIST[WATCH]
+        _wake: PIPE_ENDS
+        _started: bool
+        _counted: bool
+        _injected_failure: int
+
+        _only: REACTOR static
+
+        init() is
+            _lock = LOCK()
+            _watches = LIST[WATCH]()
+            _wake = PIPE_ENDS()
+        si
+
+        init() static is
+            _only = REACTOR()
+        si
+
+        // A future that completes, on the calling thread, once `descriptor`
+        // is ready for `events`, once it is closed, or once poll reports
+        // it in error, hung up or not open. It answers 0 then, so the
+        // caller retries and finds out which; or the errno poll itself
+        // failed with, which fails every wait registered at the time.
+        ready(descriptor: DESCRIPTOR, events: short) -> Future[int] static is
+            let watch_box = LIST[WATCH]()
+            let wait = WAIT[int].start(() is
+                if watch_box.count > 0 /\ _only._withdraw(watch_box[0]) then
+                    watch_box[0].deliver()
+                fi
+            si)
+
+            let watch = WATCH(descriptor, events, Concurrency.SCHEDULER.route_here(() is wait.complete(watch_box[0].failure) si))
+            watch_box.add(watch)
+            _only._add(watch)
+
+            return wait.future
+        si
+
+        // Hands every wait on `descriptor` back to the thread that waits, so
+        // that each finds the descriptor closed.
+        cancel(descriptor: DESCRIPTOR) static is
+            let cancelled = LIST[WATCH]()
+
+            _only._lock.enter()
+
+            for watch in LIST[WATCH](_only._watches) do
+                if watch.descriptor == descriptor then
+                    _only._watches.remove(watch)
+                    cancelled.add(watch)
+                fi
+            od
+
+            _only._lock.exit()
+
+            if cancelled.count > 0 then
+                _only._poke()
+            fi
+
+            for watch in cancelled do
+                watch.deliver()
+            od
+        si
+
+        _add(watch: WATCH) is
+            _lock.enter()
+
+            if !_started then
+                _start()
+            fi
+
+            if !_counted then
+                _counted = true
+                LIVE_THREADS.started()
+            fi
+
+            _watches.add(watch)
+            _lock.exit()
+
+            _poke()
+        si
+
+        _withdraw(watch: WATCH) -> bool is
+            _lock.enter()
+            let removed = _watches.remove(watch)
+            _lock.exit()
+
+            if removed then
+                _poke()
+            fi
+
+            return removed
+        si
+
+        // Called with the lock held.
+        _start() is
+            POSIX_IO.pipe(_wake ref, POSIX_IO.O_NONBLOCK | POSIX_IO.O_CLOEXEC)!
+
+            if !_thread_start(() is _loop() si, 256L * 1024L)? then
+                throw Ghul.InvalidOperationException("the thread that waits on descriptors could not be started")
+            fi
+
+            _started = true
+        si
+
+        _poll(fds: ARRAY[POLLFD]) -> Result[int, int] is
+            _lock.enter()
+            let injected = _injected_failure
+            _injected_failure = 0
+            _lock.exit()
+
+            if injected != 0 then
+                return Result.ERROR[int, int](injected)
+            fi
+
+            return POSIX_IO.poll(elements(fds), ulong(fds.count), -1)
+        si
+
+        // Fails every registered wait with `code`, and forgets them, so
+        // that later waits start afresh.
+        _fail_all(code: int) is
+            _lock.enter()
+            let failed = LIST[WATCH](_watches)
+            _watches.clear()
+
+            if _counted then
+                _counted = false
+                LIVE_THREADS.ended()
+            fi
+
+            _lock.exit()
+
+            for watch in failed do
+                watch.failure = code
+                watch.deliver()
+            od
+        si
+
+        // Tests only: the reactor's next poll fails with `code` instead of
+        // waiting.
+        fail_next_poll_for_testing(code: int) static is
+            _only._lock.enter()
+            _only._injected_failure = code
+            let started = _only._started
+            _only._lock.exit()
+
+            if started then
+                _only._poke()
+            fi
+        si
+
+        // Wakes the reactor so it waits for the watches as they now are.
+        _poke() is
+            POSIX_IO.write(_wake.write, [1ub], 1w)
+        si
+
+        _loop() is
+            let drain = LIST[ubyte](Ghul.Pipes.repeat(0ub, 64)).to_array()
+
+            do
+                _lock.enter()
+                let watching = LIST[WATCH](_watches)
+                _lock.exit()
+
+                let polled = LIST[POLLFD]()
+                polled.add(POLLFD(_wake.read, POSIX_IO.POLLIN))
+
+                for watch in watching do
+                    polled.add(POLLFD(watch.descriptor.fd, watch.events))
+                od
+
+                let fds = polled.to_array()
+                let polled_result = _poll(fds)
+
+                if let failed: Result.ERROR[int, int] = polled_result then
+                    // A poll interrupted, as when the collector stops every
+                    // thread, is just made again. Any other failure would
+                    // recur on every try, so it fails the waits instead.
+                    if failed.error != POSIX_IO.EINTR /\ failed.error != POSIX_IO.EAGAIN then
+                        _fail_all(failed.error)
+                    fi
+
+                    continue
+                fi
+
+                if fds[0].revents != 0s then
+                    while POSIX_IO.read(_wake.read, drain, 64w) > 0L do
+                    od
+                fi
+
+                let fired = LIST[WATCH]()
+
+                _lock.enter()
+
+                for i in 0..watching.count do
+                    if fds[i + 1].revents != 0s /\ _watches.remove(watching[i]) then
+                        fired.add(watching[i])
+                    fi
+                od
+
+                _lock.exit()
+
+                for watch in fired do
+                    watch.deliver()
+                od
+
+                _lock.enter()
+
+                if _watches.count == 0 /\ _counted then
+                    _counted = false
+                    LIVE_THREADS.ended()
+                fi
+
+                _lock.exit()
+            od
+        si
+
+        @intrinsic("host.thread_start")
+        _thread_start(action: () -> void, stack_size: long) -> object? static
+    si
+si
