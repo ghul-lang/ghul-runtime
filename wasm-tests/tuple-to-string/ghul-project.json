@@ -1,0 +1,7 @@
+{
+    "name": "tuple-to-string",
+    "targets": ["wasm", "llvm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}
