@@ -1,7 +1,8 @@
 // A file opened for writing stays open until it is disposed, on llvm as on
 // .NET: a StreamWriter on a FIFO is one connection however often it is
 // flushed, writing to a FIFO whose reader has gone throws rather than
-// ending the program, and File.open_write and File.create behave as .NET's.
+// ending the program, through a writer or File.write_all_text, and
+// File.open_write and File.create behave as .NET's.
 // The same source is built for .NET by dotnet-tests/file-write-descriptor.
 use IO.Std.write_line
 use IO.File
@@ -56,6 +57,31 @@ try
     lonely.dispose()
 catch e: IO.IOException
 yrt
+
+// So does File.write_all_text, which writes more here than the pipe holds,
+// so the write is still going when the reader closes.
+let one_byte = Concurrency.start(() is
+    let stream = File.open_read(pipe)
+    let buffer = [0ub]
+
+    stream.read(buffer, 0, 1)
+    stream.dispose()
+si)
+
+let big mut = "xxxxxxxx"
+
+for _ in 0..19 do
+    big = "{big}{big}"
+od
+
+try
+    File.write_all_text(pipe, big)
+    write_line("no error")
+catch e: IO.IOException
+    write_line("broken pipe from write_all_text: IOException")
+yrt
+
+one_byte.join()
 
 File.delete(pipe)
 

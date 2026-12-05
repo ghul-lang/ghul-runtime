@@ -746,8 +746,21 @@ namespace IO is
         @intrinsic("host.file_read")
         _read(path: string) -> ARRAY[ubyte]? static
 
-        @intrinsic("host.file_write")
-        _write(path: string, bytes: ARRAY[ubyte], append: bool) -> int static
+        // Makes `bytes` the content of the file at `path`, or adds them to
+        // its end, through one open of the file. A failure throws, so this
+        // answers 0, and a write to a pipe whose reader has gone throws
+        // IOException as a write stream's does.
+        _write(path: string, bytes: ARRAY[ubyte], append: bool) -> int static is
+            let file = _WRITE_DESCRIPTOR(path, if append then _WRITE_MODE.APPEND else _WRITE_MODE.TRUNCATE fi, false)
+
+            try
+                file.write(bytes, 0, bytes.count)
+            finally
+                file.close()
+            yrt
+
+            return 0
+        si
     si
 
     // On the wasm target a file's bytes cross to and from the host as a

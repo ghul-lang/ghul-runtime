@@ -1,5 +1,6 @@
 read onetwothree
 broken pipe: IOException
+broken pipe from write_all_text: IOException
 HELLO world
 position 3 length 3
 read back 2 bytes: 98 99
