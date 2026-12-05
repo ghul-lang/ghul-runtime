@@ -303,16 +303,15 @@ namespace Process is
     si
 
     /// Starts `command` and answers the running program at once; it runs
-    /// while the caller's other tasks go on. A wasm program cannot start
-    /// one yet, and is told so.
+    /// while the caller's other tasks go on.
     ///
     /// - command: what to start
     @IF.dotnet()
     start(command: Command) -> Future[Result[Child, Error]] => Ghul.Internal.DOTNET_PROCESS.start(command)
 
     /// Starts `command` and answers the running program at once; it runs
-    /// while the caller's other tasks go on. A wasm program cannot start
-    /// one yet, and is told so.
+    /// while the caller's other tasks go on. On llvm and wasm this answers
+    /// `IO.Error.UNSUPPORTED` for now.
     ///
     /// - command: what to start
     @IF.not.dotnet()
