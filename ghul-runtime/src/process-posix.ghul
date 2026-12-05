@@ -1,0 +1,661 @@
+@@IF.llvm()
+
+namespace Ghul.Internal is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use Ghul.Interop.elements
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+
+    // The C library's calls the process streams need beyond POSIX_IO's.
+    class POSIX_PIPES is
+        EPIPE: int static => 32
+
+        @extern("libc", "writev", errno = -1)
+        writev(fd: int, vector: IOVEC ref, count: int) -> Result[long, int] static
+    si
+
+    @layout("c")
+    struct IOVEC is
+        base: word field public
+        length: word field public
+
+        init(base: word, length: word) is
+            self.base = base
+            self.length = length
+        si
+    si
+
+    // One end of a non-blocking pipe. Each operation is tried at once, and
+    // where the pipe is not ready, tried again once the reactor says it is.
+    // Operations answer an errno on failure.
+    class PIPE_END: DESCRIPTOR is
+        init(fd: int) is
+            super.init(fd)
+        si
+
+        // Reads into `buffer`, answering how many bytes arrived: 0 once the
+        // other end is closed.
+        read(buffer: ARRAY[ubyte]) -> Future[Result[int, int]] is
+            do
+                if closed then
+                    return Result.ERROR[int, int](POSIX_IO.ECANCELED)
+                fi
+
+                let got = POSIX_IO.read(fd, buffer, word(buffer.count))
+
+                if let failed: Result.ERROR[long, int] = got then
+                    if failed.error == POSIX_IO.EAGAIN \/ failed.error == POSIX_IO.EINTR then
+                        let failure = await REACTOR.ready(self, POSIX_IO.POLLIN)
+
+                        if failure != 0 then
+                            return Result.ERROR[int, int](failure)
+                        fi
+                    else
+                        return Result.ERROR[int, int](failed.error)
+                    fi
+                else
+                    return Result.OK[int, int](int(got!))
+                fi
+            od
+        si
+
+        // Writes `count` of `bytes` from `index`, answering how many were
+        // written before a failure, if one stopped it, and the failure.
+        write(bytes: ARRAY[ubyte], index: int, count: int) -> Future[(sent: int, failure: int)] is
+            let sent mut = 0
+
+            while sent < count do
+                if closed then
+                    return (sent, POSIX_IO.ECANCELED)
+                fi
+
+                let vector mut = IOVEC(elements(bytes) + word(index + sent), word(count - sent))
+                let result = POSIX_PIPES.writev(fd, vector ref, 1)
+
+                if let failed: Result.ERROR[long, int] = result then
+                    if failed.error == POSIX_IO.EAGAIN \/ failed.error == POSIX_IO.EINTR then
+                        let failure = await REACTOR.ready(self, POSIX_IO.POLLOUT)
+
+                        if failure != 0 then
+                            return (sent, failure)
+                        fi
+                    else
+                        return (sent, failed.error)
+                    fi
+                else
+                    sent = sent + int(result!)
+                fi
+            od
+
+            return (sent, 0)
+        si
+    si
+
+    // The reading end of a pipe from a started program.
+    class POSIX_PIPE_RECEIVER: IO.Receiver is
+        _pipe: PIPE_END
+        _buffer: ARRAY[ubyte]
+        _receiving: bool
+
+        input: IO.Bytes public
+
+        init(pipe: PIPE_END) is
+            _pipe = pipe
+            _buffer = LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
+            input = IO.Bytes()
+        si
+
+        receive() -> Future[Result[int, Error]] is
+            if _pipe.closed then
+                return Result.ERROR[int, Error](Error.CLOSED)
+            fi
+
+            if _receiving then
+                throw Ghul.InvalidOperationException("a receive is already waiting on this stream")
+            fi
+
+            _receiving = true
+
+            try
+                let got = await _pipe.read(_buffer)
+
+                if let failed: Result.ERROR[int, int] = got then
+                    if failed.error == POSIX_IO.ECANCELED \/ _pipe.closed then
+                        return Result.ERROR[int, Error](Error.CLOSED)
+                    fi
+
+                    return Result.ERROR[int, Error](Error.OTHER(Ghul.Interop.error_text(failed.error)))
+                fi
+
+                let count = got!
+
+                input.put(_buffer, 0, count)
+
+                return Result.OK[int, Error](count)
+            finally
+                _receiving = false
+            yrt
+        si
+
+        receive_line() -> Future[Result[string?, Error]] => STREAMS.receive_line(self, STREAMS.DEFAULT_MAX_LINE_LENGTH)
+        receive_line(max_length: int) -> Future[Result[string?, Error]] => STREAMS.receive_line(self, max_length)
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] => STREAMS.receive_bytes(self, count)
+        receive_all() -> Future[Result[string, Error]] => STREAMS.receive_all(self)
+
+        close() is
+            _pipe.close()
+        si
+    si
+
+    // The writing end of the pipe to a started program's standard input.
+    class POSIX_PIPE_SENDER: IO.Sender is
+        _pipe: PIPE_END
+        _sending: bool
+
+        output: IO.Bytes public
+
+        init(pipe: PIPE_END) is
+            _pipe = pipe
+            output = IO.Bytes()
+        si
+
+        flush() -> Future[Result[unit, Error]] is
+            if _pipe.closed then
+                return Result.ERROR[unit, Error](Error.CLOSED)
+            fi
+
+            if _sending then
+                throw Ghul.InvalidOperationException("a send is already waiting on this stream")
+            fi
+
+            _sending = true
+
+            let bytes = output.take(output.count)
+
+            try
+                let (sent, failure) = await _pipe.write(bytes, 0, bytes.count)
+
+                if failure == 0 then
+                    return Result.OK[unit, Error](unit())
+                fi
+
+                // What was not sent goes back to the front of `output`,
+                // ahead of anything put there while the send waited.
+                let added = output.take(output.count)
+                output.put(bytes, sent, bytes.count - sent)
+                output.put(added)
+
+                if failure == POSIX_IO.ECANCELED \/ _pipe.closed then
+                    return Result.ERROR[unit, Error](Error.CLOSED)
+                elif failure == POSIX_PIPES.EPIPE then
+                    return Result.ERROR[unit, Error](Error.BROKEN)
+                fi
+
+                return Result.ERROR[unit, Error](Error.OTHER(Ghul.Interop.error_text(failure)))
+            finally
+                _sending = false
+            yrt
+        si
+
+        send(text: string) -> Future[Result[unit, Error]] => STREAMS.send(self, text)
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] => STREAMS.send(self, bytes)
+        send_line(text: string) -> Future[Result[unit, Error]] => STREAMS.send_line(self, text)
+
+        close_sending() -> Future[Result[unit, Error]] is
+            let flushed = await flush()
+
+            if let failed: Result.ERROR[unit, Error] = flushed then
+                return flushed
+            fi
+
+            close()
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        close() is
+            _pipe.close()
+        si
+    si
+si
+
+namespace Ghul.Internal is
+    use Concurrency.Future
+    use Ghul.Result
+
+    // The C library's calls for watching, reaping and ending a child, and
+    // the numbers Linux gives their constants on every architecture the
+    // llvm target builds for.
+    class POSIX_CHILDREN is
+        WNOHANG: int static => 1
+        SIGKILL: int static => 9
+        ESRCH: int static => 3
+        ECHILD: int static => 10
+
+        SYS_PIDFD_SEND_SIGNAL: long static => 424L
+
+        @extern("libc", "waitpid", errno = -1)
+        waitpid(pid: int, status: int ref, options: int) -> Result[int, int] static
+
+        @extern("libc", "kill", errno = -1)
+        kill(pid: int, signal: int) -> Result[int, int] static
+
+        @extern("libc", "syscall", variadic = 1, errno = -1)
+        pidfd_send_signal(number: long, pidfd: int, signal: int, info: word, flags: uint) -> Result[long, int] static
+
+        // The exit status `waitpid` reported: the code, or 128 plus the
+        // signal's number where a signal ended the program.
+        exit_status(status: int) -> int static is
+            let signal = status & 0x7f
+
+            if signal == 0 then
+                return (status >> 8) & 0xff
+            fi
+
+            return 128 + signal
+        si
+    si
+
+    // A program POSIX_PROCESS started: its process id, a pidfd that becomes
+    // readable once it ends, and its streams. Its process group is its own,
+    // so the whole tree can be ended at once.
+    class POSIX_CHILD_HANDLE: Process._ChildHandle is
+        _pid: int
+        _pidfd: DESCRIPTOR
+
+        init(pid: int, pidfd: DESCRIPTOR, input: IO.Sender, output: IO.Receiver, error: IO.Receiver) is
+            super.init(pid, input, output, error, _exit_status(pid, pidfd))
+
+            _pid = pid
+            _pidfd = pidfd
+        si
+
+        // Waits for the pidfd to become readable, which it does once the
+        // program has ended, then reaps it.
+        _exit_status(pid: int, pidfd: DESCRIPTOR) -> Future[int] static is
+            do
+                let status mut = 0
+                let waited = POSIX_CHILDREN.waitpid(pid, status ref, POSIX_CHILDREN.WNOHANG)
+
+                if let failed: Result.ERROR[int, int] = waited then
+                    if failed.error != POSIX_IO.EINTR then
+                        // Nothing left to reap: something else already did.
+                        return -1
+                    fi
+                elif waited! == pid then
+                    return POSIX_CHILDREN.exit_status(status)
+                else
+                    let failure = await REACTOR.ready(pidfd, POSIX_IO.POLLIN)
+
+                    if failure != 0 /\ !pidfd.closed then
+                        return -1
+                    fi
+                fi
+            od
+        si
+
+        kill(whole_tree: bool) is
+            if whole_tree then
+                // The group outlives the program while anything in it runs,
+                // and its number isn't reused until all of it has gone.
+                let _ = POSIX_CHILDREN.kill(-_pid, POSIX_CHILDREN.SIGKILL)
+            fi
+
+            if !exited.is_completed then
+                let _ = POSIX_CHILDREN.pidfd_send_signal(POSIX_CHILDREN.SYS_PIDFD_SEND_SIGNAL, _pidfd.fd, POSIX_CHILDREN.SIGKILL, 0w, 0u)
+            fi
+        si
+
+        release() is
+            if let pipe = cast POSIX_PIPE_SENDER?(input) then
+                pipe.close()
+            fi
+
+            if let pipe = cast POSIX_PIPE_RECEIVER?(output) then
+                pipe.close()
+            fi
+
+            if let pipe = cast POSIX_PIPE_RECEIVER?(error) then
+                pipe.close()
+            fi
+
+            // The pidfd is closed only once the exit has been seen, so the
+            // program is still reaped.
+            Concurrency.detach(_close_once_exited())
+        si
+
+        _close_once_exited() -> Future is
+            await exited
+            _pidfd.close()
+        si
+    si
+si
+
+namespace Ghul.Internal is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use Ghul.Interop.elements
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+    use Command = Process.Command
+    use Child = Process.Child
+    use Stream = Process.Stream
+
+    // The C library's posix_spawn and what it takes, with the numbers musl
+    // and glibc give the constants on Linux.
+    class POSIX_SPAWN is
+        // posix_spawn_file_actions_t, posix_spawnattr_t and sigset_t are
+        // opaque: 80, 336 and 128 bytes under both musl and glibc on
+        // x86-64 and AArch64. Each is held in a buffer with room to spare.
+        OPAQUE_SIZE: int static => 512
+
+        SETPGROUP: short static => 2s
+        SETSIGDEF: short static => 4s
+        SETSIGMASK: short static => 8s
+
+        O_RDONLY: int static => 0
+        O_WRONLY: int static => 1
+        F_SETFL: int static => 4
+        SIGPIPE: int static => 13
+        SIG_IGN: word static => 1w
+
+        ENOENT: int static => 2
+        EACCES: int static => 13
+        ENOTDIR: int static => 20
+        EPERM: int static => 1
+        ENOSYS: int static => 38
+
+        SYS_PIDFD_OPEN: long static => 434L
+
+        @extern("libc", "posix_spawn_file_actions_init")
+        file_actions_init(actions: ARRAY[ubyte]) -> int static
+
+        @extern("libc", "posix_spawn_file_actions_destroy")
+        file_actions_destroy(actions: ARRAY[ubyte]) -> int static
+
+        @extern("libc", "posix_spawn_file_actions_adddup2")
+        add_dup2(actions: ARRAY[ubyte], fd: int, to: int) -> int static
+
+        @extern("libc", "posix_spawn_file_actions_addopen")
+        add_open(actions: ARRAY[ubyte], fd: int, path: string, flags: int, mode: uint) -> int static
+
+        @extern("libc", "posix_spawn_file_actions_addchdir_np")
+        add_chdir(actions: ARRAY[ubyte], path: string) -> int static
+
+        @extern("libc", "posix_spawnattr_init")
+        attributes_init(attributes: ARRAY[ubyte]) -> int static
+
+        @extern("libc", "posix_spawnattr_destroy")
+        attributes_destroy(attributes: ARRAY[ubyte]) -> int static
+
+        @extern("libc", "posix_spawnattr_setflags")
+        set_flags(attributes: ARRAY[ubyte], flags: short) -> int static
+
+        @extern("libc", "posix_spawnattr_setpgroup")
+        set_process_group(attributes: ARRAY[ubyte], group: int) -> int static
+
+        @extern("libc", "posix_spawnattr_setsigdefault")
+        set_signal_default(attributes: ARRAY[ubyte], signals: ARRAY[ubyte]) -> int static
+
+        @extern("libc", "posix_spawnattr_setsigmask")
+        set_signal_mask(attributes: ARRAY[ubyte], signals: ARRAY[ubyte]) -> int static
+
+        @extern("libc", "sigemptyset")
+        empty_signals(signals: ARRAY[ubyte]) -> int static
+
+        @extern("libc", "sigaddset")
+        add_signal(signals: ARRAY[ubyte], signal: int) -> int static
+
+        @extern("libc", "posix_spawnp")
+        spawn(pid: int ref, program: string, actions: ARRAY[ubyte], attributes: ARRAY[ubyte], arguments: word, environment: word) -> int static
+
+        @extern("libc", "fcntl", variadic = 2, errno = -1)
+        set_file_flags(fd: int, command: int, flags: int) -> Result[int, int] static
+
+        @extern("libc", "signal")
+        signal(signal: int, handler: word) -> word static
+
+        @extern("libc", "getpid")
+        getpid() -> int static
+
+        @extern("libc", "strdup")
+        copy_text(text: string) -> word static
+
+        @extern("libc", "free")
+        free(memory: word) static
+
+        @extern("libc", "syscall", variadic = 1, errno = -1)
+        pidfd_open(number: long, pid: int, flags: uint) -> Result[long, int] static
+
+        buffer() -> ARRAY[ubyte] static => LIST[ubyte](Ghul.Pipes.repeat(0ub, OPAQUE_SIZE)).to_array()
+    si
+
+    // Process.start on llvm, over posix_spawn and a pidfd per child.
+    class POSIX_PROCESS is
+        // 0 until the first start, then 1 where the kernel has pidfd_open,
+        // and -1 where it hasn't.
+        _pidfds: int static
+        _lock: LOCK static
+
+        init() static is
+            _lock = LOCK()
+        si
+
+        start(command: Command) -> Result[Child, Error] static is
+            if !_have_pidfds() then
+                return Result.ERROR[Child, Error](Error.UNSUPPORTED("starting a program with streams needs Linux 5.3 or later, for pidfd_open"))
+            fi
+
+            if let directory = command.directory then
+                if !IO.Directory.exists(directory) then
+                    return Result.ERROR[Child, Error](Error.NOT_FOUND(directory))
+                fi
+            fi
+
+            // Anything this program buffered goes out before the child's
+            // output can.
+            IO.Std.out.flush()
+            IO.Std.error.flush()
+
+            let actions = POSIX_SPAWN.buffer()
+            let attributes = POSIX_SPAWN.buffer()
+            let signals = POSIX_SPAWN.buffer()
+
+            POSIX_SPAWN.file_actions_init(actions)
+            POSIX_SPAWN.attributes_init(attributes)
+
+            // Its own process group, so the whole tree can be ended; SIGPIPE,
+            // which this program ignores, back at its default; and nothing
+            // blocked.
+            POSIX_SPAWN.set_flags(attributes, POSIX_SPAWN.SETPGROUP | POSIX_SPAWN.SETSIGDEF | POSIX_SPAWN.SETSIGMASK)
+            POSIX_SPAWN.set_process_group(attributes, 0)
+            POSIX_SPAWN.empty_signals(signals)
+            POSIX_SPAWN.add_signal(signals, POSIX_SPAWN.SIGPIPE)
+            POSIX_SPAWN.set_signal_default(attributes, signals)
+            POSIX_SPAWN.empty_signals(signals)
+            POSIX_SPAWN.set_signal_mask(attributes, signals)
+
+            let ours = LIST[int]()
+            let theirs = LIST[int]()
+
+            let input = _connect(actions, command.input, 0, ours, theirs)
+            let output = _connect(actions, command.output, 1, ours, theirs)
+            let error = _connect(actions, command.error, 2, ours, theirs)
+
+            if let directory = command.directory then
+                POSIX_SPAWN.add_chdir(actions, directory)
+            fi
+
+            let arguments = LIST[string]()
+            arguments.add(command.program)
+            arguments.add_range(command.arguments)
+
+            let argv = _c_strings(arguments)
+            let envp = _c_strings(_environment(command))
+
+            let pid mut = 0
+            let spawned = POSIX_SPAWN.spawn(pid ref, command.program, actions, attributes, elements(argv), elements(envp))
+
+            _free_c_strings(argv)
+            _free_c_strings(envp)
+            POSIX_SPAWN.file_actions_destroy(actions)
+            POSIX_SPAWN.attributes_destroy(attributes)
+
+            for fd in theirs do
+                let _ = POSIX_IO.close(fd)
+            od
+
+            if spawned != 0 then
+                for fd in ours do
+                    let _ = POSIX_IO.close(fd)
+                od
+
+                return Result.ERROR[Child, Error](_start_failure(command.program, spawned))
+            fi
+
+            let opened = POSIX_SPAWN.pidfd_open(POSIX_SPAWN.SYS_PIDFD_OPEN, pid, 0u)
+
+            if let failed: Result.ERROR[long, int] = opened then
+                // Probed at the first start, so this is something else,
+                // such as running out of descriptors.
+                let _ = POSIX_CHILDREN.kill(pid, POSIX_CHILDREN.SIGKILL)
+                let status mut = 0
+                let _ = POSIX_CHILDREN.waitpid(pid, status ref, 0)
+
+                for fd in ours do
+                    let _ = POSIX_IO.close(fd)
+                od
+
+                return Result.ERROR[Child, Error](Error.OTHER(Ghul.Interop.error_text(failed.error)))
+            fi
+
+            let handle = POSIX_CHILD_HANDLE(
+                pid,
+                DESCRIPTOR(int(opened!)),
+                if let end = input then POSIX_PIPE_SENDER(end) else NO_SENDER() fi,
+                if let end = output then POSIX_PIPE_RECEIVER(end) else NO_RECEIVER() fi,
+                if let end = error then POSIX_PIPE_RECEIVER(end) else NO_RECEIVER() fi
+            )
+
+            return Result.OK[Child, Error](Child(handle))
+        si
+
+        // Sets up standard stream `fd` of the child as `stream` says,
+        // answering this program's end of the pipe where it is piped.
+        _connect(actions: ARRAY[ubyte], stream: Stream, fd: int, ours: LIST[int], theirs: LIST[int]) -> PIPE_END? static is
+            if stream == Stream.SHARED then
+                return null
+            elif stream == Stream.NOTHING then
+                POSIX_SPAWN.add_open(actions, fd, "/dev/null", if fd == 0 then POSIX_SPAWN.O_RDONLY else POSIX_SPAWN.O_WRONLY fi, 0u)
+                return null
+            fi
+
+            let ends mut = PIPE_ENDS()
+            POSIX_IO.pipe(ends ref, POSIX_IO.O_CLOEXEC)!
+
+            // The child's end stays blocking; this program's doesn't. They
+            // are separate open file descriptions, so neither flag reaches
+            // the other.
+            let (mine, child) = if fd == 0 then (ends.write, ends.read) else (ends.read, ends.write) fi
+
+            POSIX_SPAWN.set_file_flags(mine, POSIX_SPAWN.F_SETFL, POSIX_IO.O_NONBLOCK)!
+            POSIX_SPAWN.add_dup2(actions, child, fd)
+
+            ours.add(mine)
+            theirs.add(child)
+
+            return PIPE_END(mine)
+        si
+
+        // The environment the child inherits: this program's, with the
+        // command's changes applied in order.
+        _environment(command: Command) -> LIST[string] static is
+            let variables = Collections.MAP[string, string]()
+            let order = LIST[string]()
+
+            for pair in Ghul.ENVIRONMENT.instance do
+                if !variables.contains_key(pair.key) then
+                    order.add(pair.key)
+                fi
+
+                variables[pair.key] = pair.value
+            od
+
+            for change in command.variables do
+                if let value = change.value then
+                    if !variables.contains_key(change.name) then
+                        order.add(change.name)
+                    fi
+
+                    variables[change.name] = value
+                elif variables.contains_key(change.name) then
+                    variables.remove(change.name)
+                    order.remove(change.name)
+                fi
+            od
+
+            return LIST[string](order |> Ghul.Pipes.map(name => "{name}={variables[name]}"))
+        si
+
+        // A NULL-ended array of C strings, each a malloc copy.
+        _c_strings(texts: LIST[string]) -> ARRAY[word] static is
+            let result = LIST[word]()
+
+            for text in texts do
+                result.add(POSIX_SPAWN.copy_text(text))
+            od
+
+            result.add(0w)
+
+            return result.to_array()
+        si
+
+        _free_c_strings(strings: ARRAY[word]) static is
+            for memory in strings do
+                if memory != 0w then
+                    POSIX_SPAWN.free(memory)
+                fi
+            od
+        si
+
+        _start_failure(program: string, code: int) -> Error static is
+            if code == POSIX_SPAWN.ENOENT \/ code == POSIX_SPAWN.ENOTDIR then
+                return Error.NOT_FOUND(program)
+            elif code == POSIX_SPAWN.EACCES then
+                return Error.PERMISSION_DENIED(program)
+            fi
+
+            return Error.OTHER(Ghul.Interop.error_text(code))
+        si
+
+        // Whether the kernel has pidfd_open, probed once against this
+        // program before any child is started. SIGPIPE is ignored from the
+        // first start on, so a write to a program that has ended answers
+        // an error rather than ending this one.
+        _have_pidfds() -> bool static is
+            _lock.enter()
+
+            if _pidfds == 0 then
+                let probed = POSIX_SPAWN.pidfd_open(POSIX_SPAWN.SYS_PIDFD_OPEN, POSIX_SPAWN.getpid(), 0u)
+
+                if let failed: Result.ERROR[long, int] = probed then
+                    _pidfds = -1
+                else
+                    let _ = POSIX_IO.close(int(probed!))
+                    _pidfds = 1
+                    POSIX_SPAWN.signal(POSIX_SPAWN.SIGPIPE, POSIX_SPAWN.SIG_IGN)
+                fi
+            fi
+
+            let have = _pidfds == 1
+            _lock.exit()
+
+            return have
+        si
+    si
+si

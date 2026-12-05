@@ -1,0 +1,45 @@
+use default
+
+use Ghul.Internal.POSIX_IO
+use Ghul.Internal.PIPE_END
+use Ghul.Internal.PIPE_ENDS
+use Ghul.Internal.POSIX_PIPE_RECEIVER
+use Ghul.Internal.POSIX_PIPE_SENDER
+
+// The llvm process streams over a pipe this program makes for itself:
+// lines both ways, more than a pipe holds, the end, and a closed stream.
+
+pipe() -> (POSIX_PIPE_RECEIVER, POSIX_PIPE_SENDER) is
+    let ends mut = PIPE_ENDS()
+    POSIX_IO.pipe(ends ref, POSIX_IO.O_NONBLOCK | POSIX_IO.O_CLOEXEC)!
+
+    return (POSIX_PIPE_RECEIVER(PIPE_END(ends.read)), POSIX_PIPE_SENDER(PIPE_END(ends.write)))
+si
+
+error_of[T](result: Ghul.Result[T, IO.Error]) -> string =>
+    if let failed: Ghul.Result.ERROR[T, IO.Error] = result then "{failed.error}" else "succeeded" fi
+
+write_all(sender: POSIX_PIPE_SENDER, text: string) -> Concurrency.Future is
+    await sender.send(text)!
+    await sender.close_sending()!
+si
+
+let (receiver, sender) = pipe()
+
+await sender.send_line("first")!
+await sender.send_line("second")!
+write_line("{await receiver.receive_line()!} {await receiver.receive_line()!}")
+
+// A megabyte is more than the pipe holds, so the write waits for the
+// reads to make room.
+let big = repeat("0123456789abcdef", 65536) |> string()
+let writing = write_all(sender, big)
+let received = await receiver.receive_all()!
+await writing
+
+write_line("received {received.length} of {big.length}, same: {received =~ big}")
+write_line("after the end: {await receiver.receive_line()!}")
+
+receiver.close()
+write_line("receive after close: {error_of(await receiver.receive())}")
+write_line("send after close: {error_of(await sender.send_line("late"))}")

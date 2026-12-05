@@ -1,0 +1,14 @@
+lines: one two, then null, exit 0
+apart: out err 3 3
+setting: / set|gone
+missing directory: Error.NOT_FOUND(name = /ghul-no-such-directory)
+missing program: Error.NOT_FOUND(name = ghul-no-such-program)
+not piped: '' '' Error.CLOSED 0
+shared: '' Error.CLOSED 0
+full: 1300000 1000000 0
+write after exit: Error.BROKEN
+wait and kill: null null 137 137
+kill tree: started true null
+dispose: 137
+run: in/put err 2 false
+timeout: true before
