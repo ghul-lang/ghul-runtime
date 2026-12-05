@@ -23,10 +23,13 @@
         // The programs under dotnet-tests/, which build for .NET, which
         // ghul-cli does not: each is an SDK project referencing this
         // repository's runtime project, built with `dotnet build` by the
-        // compiler the tool manifest pins.
+        // compiler the tool manifest pins. They run one at a time, since
+        // two builds of the one referenced project at once write the same
+        // files.
         "dotnet": {
             "build": "msbuild",
-            "compiler": "project"
+            "compiler": "project",
+            "processes": 1
         }
     }
 }
