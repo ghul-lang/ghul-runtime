@@ -1,0 +1,28 @@
+// A first cell of a session, built with the runtime as the llvm cell host's
+// sessions build it: as one cell, every member of the library kept for the
+// cells after it, so a call the library makes only where no program reaches
+// it still has to generate code.
+use IO.Std.write_line
+
+union Shape is
+    CIRCLE(r: int)
+    RECT(w: int, h: int)
+si
+
+counting(limit: int) -> Ghul.Pipes.Pipe[int] is
+    let i mut = 0
+
+    while i < limit do
+        yield i
+        i = i + 1
+    od
+si
+
+doubled(x: int) -> Concurrency.Future[int] is
+    await Concurrency.Future.yield()
+
+    return x * 2
+si
+
+let shape = Shape.RECT(2, 3)
+write_line("{shape} {counting(3)} {doubled(21).result}")

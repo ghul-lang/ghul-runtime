@@ -261,6 +261,11 @@ jobs:
       run: |
         dotnet ghul-test --config llvm tests
 
+    # ghūl's llvm cell scenarios build this library as the first cell of a
+    # session, which keeps code a program build leaves out.
+    - name: Build the library as an llvm cell
+      run: cell-tests/build.sh
+
   publish-beta-package:
     # for pull requests, only publish the beta package
     name: Publish beta NuGet package
