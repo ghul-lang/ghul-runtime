@@ -1,0 +1,23 @@
+// A tuple's to_string writes its elements in parentheses, each by its own
+// to_string, on every target as on .NET: called directly, through object,
+// and through a type parameter. Interpolation still writes a tuple
+// through its display. The same source is built for .NET by
+// dotnet-tests/tuple-to-string.
+use IO.Std.write_line
+
+through_parameter[T](value: T) -> string? => value.to_string()
+
+let pair = (123, 456)
+let named = (x = 1, y = "two")
+let nested = (1, (2.5, 'c'), "three")
+let held: object = pair
+let absent: string? = null
+
+write_line(pair.to_string())
+write_line(held.to_string())
+write_line("{through_parameter(pair)}")
+write_line(named.to_string())
+write_line(nested.to_string())
+write_line((absent, 7).to_string())
+write_line((1, 2, 3, 4, 5, 6, 7).to_string())
+write_line("{pair} {Ghul.inspect(named)}")
