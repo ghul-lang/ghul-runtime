@@ -1,0 +1,8 @@
+read onetwothree
+broken pipe: IOException
+HELLO world
+position 3 length 3
+read back 2 bytes: 98 99
+abc
+abcbc
+missing directory

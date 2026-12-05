@@ -1038,9 +1038,20 @@ namespace IO is
         /// A stream writing the file at `path` from its start, creating it
         /// where it does not exist. Bytes beyond what is written are kept.
         /// The file holds what was written once the stream is flushed or
+        /// closed. The file stays open until the stream is disposed.
+        ///
+        /// - path: the file to write
+        @IF.llvm()
+        open_write(path: string) -> Stream static =>
+            _HOST_WRITE_STREAM(path, _WRITE_MODE.KEEP, false)
+
+        /// A stream writing the file at `path` from its start, creating it
+        /// where it does not exist. Bytes beyond what is written are kept.
+        /// The file holds what was written once the stream is flushed or
         /// closed.
         ///
         /// - path: the file to write
+        @IF.wasm()
         open_write(path: string) -> Stream static is
             let stream = _FILE_STREAM(path)
 
@@ -1056,11 +1067,22 @@ namespace IO is
             return stream
         si
 
+        /// A stream reading and writing a new, empty file at `path`,
+        /// replacing any that is there. The file holds what was written once
+        /// the stream is flushed or closed. The file stays open until the
+        /// stream is disposed.
+        ///
+        /// - path: the file to create
+        @IF.llvm()
+        create(path: string) -> Stream static =>
+            _HOST_WRITE_STREAM(path, _WRITE_MODE.TRUNCATE, true)
+
         /// A stream writing a new, empty file at `path`, replacing any that
         /// is there. The file holds what was written once the stream is
         /// flushed or closed.
         ///
         /// - path: the file to create
+        @IF.wasm()
         create(path: string) -> Stream static is
             let stream = _FILE_STREAM(path)
 
@@ -1753,8 +1775,7 @@ namespace IO is
         init(path: string, append: bool) is
             super.init()
 
-            _state = _WRITER_STATE(path, if append /\ File.exists(path) then _FILE_STORE.read(path) else Ghul._array_new[ubyte](0) fi)
-            _state.flush()
+            _state = _WRITER_STATE(_WRITER_SINK(path, append))
             _slot = Ghul.Internal.OPEN_STATES.add(_state)
         si
 
@@ -1775,10 +1796,12 @@ namespace IO is
 
         /// Flushes the writer and releases it.
         dispose() is
-            _state.flush()
+            if _slot >= 0 then
+                Ghul.Internal.OPEN_STATES.remove(_slot)
+                _slot = -1
 
-            Ghul.Internal.OPEN_STATES.remove(_slot)
-            _slot = -1
+                _state.close()
+            fi
         si
 
         // A writer the program let go of without disposing it still
@@ -1792,40 +1815,82 @@ namespace IO is
         si
     si
 
-    // What a StreamWriter holds: the file, and the text written to it since
-    // the last flush. The first flush makes the file `_start` followed by the
-    // text, and each later one adds only the text written since, so what the
-    // writer holds is never more than one flush's worth.
+    // What a StreamWriter holds: where its bytes go, and the text written
+    // to it since the last flush, so what the writer holds is never more
+    // than one flush's worth.
     class _WRITER_STATE: Ghul.Internal.OpenState is
-        _path: string
-        _start: ARRAY[ubyte]
-        _is_written: bool
+        _sink: _WRITER_SINK
 
         text: Text.StringBuilder
 
-        description: string => _path
+        description: string => _sink.description
 
-        init(path: string, start: ARRAY[ubyte]) is
-            _path = path
-            _start = start
+        init(sink: _WRITER_SINK) is
+            _sink = sink
             text = Text.StringBuilder()
         si
 
         flush() is
-            let bytes = _UTF8.encode(text.to_string())
+            if text.length > 0 then
+                let bytes = _UTF8.encode(text.to_string())
 
-            if !_is_written then
-                _FILE_STORE.write(_path, _FILE_STORE.concat(_start, bytes))
-                _start = Ghul._array_new[ubyte](0)
-                _is_written = true
-            elif bytes.count > 0 then
-                _FILE_STORE.append(_path, bytes)
+                text.clear()
+                _sink.write(bytes)
             fi
+        si
 
-            text.clear()
+        close() is
+            try
+                flush()
+            finally
+                _sink.close()
+            yrt
         si
 
         close_at_exit() =>
-            flush()
+            close()
+    si
+
+    // Where a StreamWriter's bytes go on the llvm target: the file's
+    // descriptor, opened when the writer is made and held until it is
+    // closed, as .NET's StreamWriter holds its file.
+    @IF.llvm()
+    class _WRITER_SINK is
+        _file: _WRITE_DESCRIPTOR
+
+        description: string => _file.full_path
+
+        init(path: string, append: bool) is
+            _file = _WRITE_DESCRIPTOR(path, if append then _WRITE_MODE.APPEND else _WRITE_MODE.TRUNCATE fi, false)
+        si
+
+        write(bytes: ARRAY[ubyte]) =>
+            _file.write(bytes, 0, bytes.count)
+
+        close() =>
+            _file.close()
+    si
+
+    // Where a StreamWriter's bytes go on the wasm target: the file at its
+    // path. Making the writer makes the file what it held when appending,
+    // and empty otherwise; each write then adds to it.
+    @IF.wasm()
+    class _WRITER_SINK is
+        _path: string
+
+        description: string => _path
+
+        init(path: string, append: bool) is
+            _path = path
+
+            let start = if append /\ File.exists(path) then _FILE_STORE.read(path) else Ghul._array_new[ubyte](0) fi
+
+            _FILE_STORE.write(path, start)
+        si
+
+        write(bytes: ARRAY[ubyte]) =>
+            _FILE_STORE.append(_path, bytes)
+
+        close() is si
     si
 si
