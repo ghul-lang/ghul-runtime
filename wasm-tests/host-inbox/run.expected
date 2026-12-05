@@ -1,4 +1,4 @@
-[b 0 after 100, c 0 after 200, a 0 after 300]
+[b 0 after 300, c 0 after 600, a 0 after 900]
 overlapped: true
 [sleep 100, host 0 after 200]
 run: 0

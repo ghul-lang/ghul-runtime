@@ -25,13 +25,14 @@ slept(milliseconds: int) -> Future is
 si
 
 // Three operations at once finish in order of length, in about the time
-// of the longest rather than the sum.
+// of the longest rather than the sum: 900 against 1800 milliseconds, the
+// margin wide enough for a loaded machine.
 let watch = Time.Stopwatch.start_new()
 
-await Future.when_all([timed("a", 300), timed("b", 100), timed("c", 200)])
+await Future.when_all([timed("a", 900), timed("b", 300), timed("c", 600)])
 
 write_line("{order}")
-write_line("overlapped: {watch.elapsed_milliseconds < 550L}")
+write_line("overlapped: {watch.elapsed_milliseconds < 1500L}")
 
 // A host operation and a delay complete in one wait.
 order.clear()
