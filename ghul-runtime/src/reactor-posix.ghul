@@ -12,12 +12,27 @@ namespace Ghul.Internal is
     class POSIX_IO is
         POLLIN: short static => 1s
         POLLOUT: short static => 4s
+        O_RDONLY: int static => 0
+        O_WRONLY: int static => 1
+        O_RDWR: int static => 2
+        O_ACCMODE: int static => 3
+        O_NOCTTY: int static => 0x100
         O_NONBLOCK: int static => 0x800
         O_CLOEXEC: int static => 0x80000
 
+        F_GETFL: int static => 3
+        F_SETFL: int static => 4
+
         EINTR: int static => 4
+        ENXIO: int static => 6
+        EBADF: int static => 9
         EAGAIN: int static => 11
         ECANCELED: int static => 125
+
+        SIGPIPE: int static => 13
+        SIG_IGN: word static => 1w
+
+        _ignoring_broken_pipes: bool static
 
         // read, write and close are declared as ghul-core declares them,
         // since two declarations of one C function must agree.
@@ -35,6 +50,25 @@ namespace Ghul.Internal is
 
         @extern("libc", "write", errno = -1)
         write(fd: int, bytes: ARRAY[ubyte], count: word) -> Result[long, int] static
+
+        @extern("libc", "open", variadic = 2, errno = -1)
+        open(path: string, flags: int, mode: uint) -> Result[int, int] static
+
+        @extern("libc", "fcntl", variadic = 2, errno = -1)
+        fcntl(fd: int, command: int, argument: int) -> Result[int, int] static
+
+        @extern("libc", "signal")
+        signal(signal: int, handler: word) -> word static
+
+        // Ignores SIGPIPE from now on, so that a write to a pipe whose
+        // reader has gone answers EPIPE rather than ending this program.
+        // A started program gets it back at its default.
+        ignore_broken_pipes() static is
+            if !_ignoring_broken_pipes then
+                _ignoring_broken_pipes = true
+                signal(SIGPIPE, SIG_IGN)
+            fi
+        si
     si
 
     @layout("c")
@@ -58,16 +92,25 @@ namespace Ghul.Internal is
     si
 
     // A descriptor the reactor can wait on. Closing it hands each wait on
-    // it back to find it closed, then closes the descriptor.
+    // it back to find it closed, then closes the descriptor where it is
+    // owned, and `also_close` where that is one.
     class DESCRIPTOR is
         fd: int public
+        _owned: bool
+        _also_close: int
         _closed: bool
 
         // Whether close has been called.
         closed: bool => _closed
 
         init(fd: int) is
+            self.init(fd, true, -1)
+        si
+
+        init(fd: int, owned: bool, also_close: int) is
             self.fd = fd
+            _owned = owned
+            _also_close = also_close
         si
 
         close() is
@@ -77,7 +120,14 @@ namespace Ghul.Internal is
 
             _closed = true
             REACTOR.cancel(self)
-            let _ = POSIX_IO.close(fd)
+
+            if _owned then
+                let _ = POSIX_IO.close(fd)
+            fi
+
+            if _also_close >= 0 then
+                let _ = POSIX_IO.close(_also_close)
+            fi
         si
     si
 

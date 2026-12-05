@@ -147,6 +147,18 @@ elif let failed: Ghul.Result.ERROR = result then
 fi
 ```
 
+### POSIX descriptors - `IO.Posix`
+
+`IO.Posix.Descriptor` reads and writes a POSIX descriptor through `IO.Receiver` and `IO.Sender` without blocking the thread: a pipe, a FIFO, a terminal or a socket. `Posix.open(path, access)` opens a path, usually a FIFO made with `Posix.make_fifo`; `Posix.adopt(number)` takes a number the caller opened and closes it on dispose; `Posix.borrow(number)` and `standard_input`, `standard_output` and `standard_error` leave it open. The flags of a descriptor this program didn't open are never changed: on llvm, a pipe, FIFO or terminal is reopened through `/proc/self/fd` to get a non-blocking description of its own, and a socket is read and written with `MSG_DONTWAIT`. A regular file is accepted, and each operation on it completes on the calling thread. It runs on llvm and on .NET under Linux and macOS, where each operation waits on a thread-pool thread; Windows and wasm answer `IO.Error.UNSUPPORTED`. A write to a pipe whose reader has gone answers `IO.Error.BROKEN`, because from the first descriptor on this program ignores `SIGPIPE`.
+
+```ghul
+let requests = use (await IO.Posix.open("/run/app/requests", IO.Posix.Access.READ))!
+
+while let line = await requests.receive_line()! do
+    write_line("request: {line}")
+od
+```
+
 ### MSBuild targets
 
 The targets a `.ghulproj` needs to build a ghūl library or executable, described under [building a library or an executable](#building-a-library-or-an-executable) below.

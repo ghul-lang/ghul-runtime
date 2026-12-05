@@ -1,0 +1,163 @@
+namespace Tests is
+    use Ghul
+    use Ghul.Result
+
+    use Concurrency.run
+
+    use Posix = IO.Posix
+
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    @TestClass()
+    class PosixDescriptorShould is
+        init() is si
+
+        @Test()
+        carry_lines_through_a_fifo_opened_for_writing_before_reading() is
+            run(() is
+                let path = _fifo("both-ways")
+
+                let writing = Posix.open(path, Posix.Access.WRITE)
+                let reader = use (await Posix.open(path, Posix.Access.READ))!
+                let writer = use (await writing)!
+
+                await writer.send_line("one")!
+                await writer.send_line("two")!
+                await writer.close_sending()!
+
+                are_equal("one", await reader.receive_line()!)
+                are_equal("two", await reader.receive_line()!)
+                is_true(!(await reader.receive_line()!)?)
+                _is_error(await writer.send_line("late"), IO.Error.CLOSED)
+            si)
+        si
+
+        @Test()
+        answer_other_for_a_fifo_that_already_exists() is
+            let path = _fifo("twice")
+
+            if let failed: Result.ERROR[unit, IO.Error] = Posix.make_fifo(path) then
+                is_true("{failed.error}".starts_with("Error.OTHER("), "{failed.error}")
+            else
+                fail("expected OTHER")
+            fi
+        si
+
+        @Test()
+        leave_a_borrowed_number_open_and_close_an_adopted_one() is
+            run(() is
+                let path = _fifo("ownership")
+
+                // Open for both, so neither end waits for the other.
+                let holder = use (await Posix.open(path, Posix.Access.READ_WRITE))!
+
+                let borrowed = Posix.borrow(holder.number)!
+                is_true(!borrowed.owned)
+                await borrowed.send_line("borrowed")!
+                borrowed.dispose()
+
+                are_equal("borrowed", await holder.receive_line()!)
+
+                let copy = _dup(holder.number)
+                let adopted = Posix.adopt(copy)!
+                is_true(adopted.owned)
+                adopted.dispose()
+
+                is_true(_fcntl(copy, 3) < 0)
+            si)
+        si
+
+        @Test()
+        refuse_to_send_on_a_descriptor_opened_for_reading() is
+            run(() is
+                let path = _fifo("read-only")
+                let holder = use (await Posix.open(path, Posix.Access.READ_WRITE))!
+                let reader = use (await Posix.open(path, Posix.Access.READ))!
+
+                if let failed: Result.ERROR[unit, IO.Error] = await reader.send_line("x") then
+                    is_true("{failed.error}".starts_with("Error.OTHER("), "{failed.error}")
+                else
+                    fail("expected OTHER")
+                fi
+            si)
+        si
+
+        @Test()
+        answer_closed_to_a_receive_waiting_when_it_is_disposed() is
+            run(() is
+                let path = _fifo("waiting")
+                let holder = use (await Posix.open(path, Posix.Access.READ_WRITE))!
+                let borrowed = Posix.borrow(holder.number)!
+
+                let receiving = borrowed.receive()
+                await Concurrency.sleep(20)
+                borrowed.dispose()
+
+                _is_error(await receiving, IO.Error.CLOSED)
+            si)
+        si
+
+        @Test()
+        read_a_regular_file() is
+            run(() is
+                let path = IO.Path.combine(_directory(), "file.txt")
+                IO.File.write_all_text(path, "first\nsecond\n")
+
+                let file = use (await Posix.open(path, Posix.Access.READ))!
+
+                are_equal("first\nsecond\n", await file.receive_all()!)
+            si)
+        si
+
+        @Test()
+        answer_the_failures_the_design_gives() is
+            run(() is
+                _is_error(Posix.borrow(987), IO.Error.CLOSED)
+
+                let directory = _directory()
+
+                if let failed: Result.ERROR[Posix.Descriptor, IO.Error] = await Posix.open(directory, Posix.Access.READ) then
+                    is_true("{failed.error}".starts_with("Error.UNSUPPORTED("), "{failed.error}")
+                else
+                    fail("expected UNSUPPORTED")
+                fi
+
+                let missing = IO.Path.combine(directory, "missing")
+                _is_error(await Posix.open(missing, Posix.Access.READ), IO.Error.NOT_FOUND(missing))
+            si)
+        si
+
+        _directory() -> string is
+            let path = IO.Path.combine(IO.Path.get_temp_path(), "ghul-posix-descriptor-tests-{System.Environment.process_id}")
+            IO.Directory.create_directory(path)
+            return path
+        si
+
+        _fifo(name: string) -> string is
+            let path = IO.Path.combine(_directory(), name)
+
+            if IO.File.exists(path) then
+                IO.File.delete(path)
+            fi
+
+            Posix.make_fifo(path)!
+            return path
+        si
+
+        _is_error[T](result: Result[T, IO.Error], expected: IO.Error) is
+            if let failed: Result.ERROR[T, IO.Error] = result then
+                is_true(failed.error =~ expected, "{failed.error}")
+            else
+                fail("expected {expected}")
+            fi
+        si
+
+        @extern("libc", "dup")
+        _dup(fd: int) -> int static
+
+        @extern("libc", "fcntl")
+        _fcntl(fd: int, command: int) -> int static
+    si
+si

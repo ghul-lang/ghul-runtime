@@ -1,0 +1,175 @@
+use default
+
+use IO
+use Ghul.Internal.POSIX_IO
+use Ghul.Internal.PIPE_ENDS
+
+// IO.Posix on llvm: FIFOs by path, pipes and sockets by number, a
+// regular file, ownership, flags left alone, and the failures.
+
+@extern("libc", "socketpair")
+socketpair(domain: int, kind: int, protocol: int, ends: PIPE_ENDS ref) -> int
+
+@extern("libc", "getpid")
+getpid() -> int
+
+error_of[T](result: Ghul.Result[T, IO.Error]) -> string =>
+    if let failed: Ghul.Result.ERROR[T, IO.Error] = result then "{failed.error}" else "succeeded" fi
+
+is_open(fd: int) -> bool => POSIX_IO.fcntl(fd, POSIX_IO.F_GETFL, 0)?
+
+is_non_blocking(fd: int) -> bool => ((POSIX_IO.fcntl(fd, POSIX_IO.F_GETFL, 0) ?? 0) & POSIX_IO.O_NONBLOCK) != 0
+
+blocking_pipe() -> PIPE_ENDS is
+    let ends mut = PIPE_ENDS()
+    POSIX_IO.pipe(ends ref, 0)!
+    return ends
+si
+
+let directory = "/tmp/ghul-posix-descriptor-{getpid()}"
+IO.Directory.create_directory(directory)
+
+fifo_both_ways() -> Concurrency.Future is
+    let path = "{directory}/fifo"
+    Posix.make_fifo(path)!
+
+    // The writer opens first, and waits for the reader.
+    let writing = Posix.open(path, Posix.Access.WRITE)
+    await Concurrency.sleep(50)
+    let reader = use (await Posix.open(path, Posix.Access.READ))!
+    let writer = use (await writing)!
+
+    await writer.send_line("one")!
+    await writer.send_line("two")!
+    await writer.close_sending()!
+
+    write_line("fifo: {await reader.receive_line()!} {await reader.receive_line()!} {await reader.receive_line()!} {error_of(await writer.send_line("late"))}")
+    write_line("fifo again: {error_of(Posix.make_fifo(path))}")
+si
+
+fifo_reader_waits_for_writer() -> Concurrency.Future is
+    let path = "{directory}/fifo-reader-first"
+    Posix.make_fifo(path)!
+
+    // Opened for reading before any writer: the first receive waits for one
+    // rather than reading the end.
+    let reader = use (await Posix.open(path, Posix.Access.READ))!
+    let line = reader.receive_line()
+    await Concurrency.sleep(50)
+
+    let writer = use (await Posix.open(path, Posix.Access.WRITE))!
+    await writer.send_line("arrived")!
+
+    write_line("fifo reader first: {(await line)!}")
+si
+
+pipe_by_number() -> Concurrency.Future is
+    let ends = blocking_pipe()
+    let reader = use Posix.adopt(ends.read)!
+    let writer = use Posix.adopt(ends.write)!
+
+    // Far more than the pipe holds, so both sides wait on the reactor.
+    let big = repeat("x", 300000) |> string()
+    let receiving = reader.receive_bytes(300000)
+    await writer.send(big)!
+
+    let received = (await receiving)!
+    let count = if let bytes = received then bytes.count else -1 fi
+
+    write_line("pipe: {count} {is_non_blocking(ends.read)} {is_non_blocking(ends.write)} {reader.number == ends.read} {reader.owned}")
+
+    writer.dispose()
+    write_line("pipe end: {await reader.receive_line()!} {is_open(ends.write)}")
+si
+
+borrow_leaves_open() -> Concurrency.Future is
+    let ends = blocking_pipe()
+
+    let borrowed = Posix.borrow(ends.write)!
+    await borrowed.send_line("borrowed")!
+    borrowed.dispose()
+
+    let adopted = Posix.adopt(ends.read)!
+    write_line("borrow: {borrowed.owned} {is_open(ends.write)} {await adopted.receive_line()!}")
+    adopted.dispose()
+    write_line("adopt: {is_open(ends.read)}")
+
+    let _ = POSIX_IO.close(ends.write)
+si
+
+socket_pair() -> Concurrency.Future is
+    let ends mut = PIPE_ENDS()
+    assert socketpair(1, 1, 0, ends ref) == 0
+
+    let left = use Posix.adopt(ends.read)!
+    let right = use Posix.adopt(ends.write)!
+
+    await left.send_line("ping")!
+    let ping = await right.receive_line()!
+
+    // A socket stops sending alone and can still receive.
+    await left.close_sending()!
+    let ended = await right.receive_line()!
+    await right.send_line("pong")!
+
+    write_line("socket: {ping} {ended} {await left.receive_line()!} {error_of(await left.send_line("late"))}")
+si
+
+regular_file() -> Concurrency.Future is
+    let path = "{directory}/file.txt"
+    IO.File.write_all_text(path, "first\nsecond\n")
+
+    let file = use (await Posix.open(path, Posix.Access.READ))!
+
+    write_line("file: {(await file.receive_all()!).replace("\n", "/")}")
+si
+
+closed_while_waiting() -> Concurrency.Future is
+    let ends = blocking_pipe()
+    let reader = Posix.adopt(ends.read)!
+    let receiving = reader.receive()
+
+    await Concurrency.sleep(20)
+    reader.dispose()
+
+    write_line("closed while waiting: {error_of(await receiving)} {error_of(await reader.receive())}")
+    let _ = POSIX_IO.close(ends.write)
+si
+
+failures() -> Concurrency.Future is
+    write_line("not open: {error_of(Posix.borrow(987))}")
+    write_line("directory: {error_of(await Posix.open(directory, Posix.Access.READ)).replace(directory, "DIRECTORY")}")
+    write_line("missing: {error_of(await Posix.open("{directory}/missing", Posix.Access.READ)).replace(directory, "DIRECTORY")}")
+
+    let ends = blocking_pipe()
+    let reader = use Posix.adopt(ends.read)!
+    write_line("send on read end: {error_of(await reader.send_line("x"))}")
+
+    let writer = use Posix.adopt(ends.write)!
+    reader.dispose()
+    write_line("reader gone: {error_of(await writer.send_line("x"))}")
+si
+
+standard_streams() -> Concurrency.Future is
+    IO.Std.out.flush()
+
+    let output = use Posix.standard_output()!
+    await output.send_line("standard output")!
+
+    write_line("standard: {output.number} {output.owned} {is_non_blocking(1)}")
+si
+
+await fifo_both_ways()
+await fifo_reader_waits_for_writer()
+await pipe_by_number()
+await borrow_leaves_open()
+await socket_pair()
+await regular_file()
+await closed_while_waiting()
+await failures()
+await standard_streams()
+
+IO.File.delete("{directory}/fifo")
+IO.File.delete("{directory}/fifo-reader-first")
+IO.File.delete("{directory}/file.txt")
+IO.Directory.delete(directory)

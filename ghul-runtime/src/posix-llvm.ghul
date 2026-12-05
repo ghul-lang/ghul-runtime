@@ -1,0 +1,195 @@
+@@IF.llvm()
+
+namespace Ghul.Internal is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+    use Access = IO.Posix.Access
+    use Descriptor = IO.Posix.Descriptor
+
+    // What IO.Posix answers on llvm: a descriptor over a STREAM_END, in the
+    // mode that its kind and its sharing allow.
+    class POSIX_DESCRIPTORS is
+        AT_FDCWD: int static => -100
+        AT_EMPTY_PATH: int static => 0x1000
+        STATX_TYPE: uint static => 1u
+
+        S_IFMT: int static => 0xF000
+        S_IFIFO: int static => 0x1000
+        S_IFDIR: int static => 0x4000
+        S_IFBLK: int static => 0x6000
+        S_IFREG: int static => 0x8000
+        S_IFSOCK: int static => 0xC000
+
+        ENOENT: int static => 2
+        EPERM: int static => 1
+        EACCES: int static => 13
+        ENOTDIR: int static => 20
+
+        // struct statx is laid out alike on every Linux architecture, where
+        // struct stat is not.
+        @extern("libc", "statx", errno = -1)
+        statx(directory: int, path: string, flags: int, mask: uint, buffer: ARRAY[ubyte]) -> Result[int, int] static
+
+        @extern("libc", "mkfifo", errno = -1)
+        mkfifo(path: string, mode: uint) -> Result[int, int] static
+
+        wrap(number: int, owned: bool) -> Result[Descriptor, Error] static is
+            if number < 0 then
+                return Result.ERROR[Descriptor, Error](Error.CLOSED)
+            fi
+
+            let status = _status_buffer()
+            let probed = statx(number, "", AT_EMPTY_PATH, STATX_TYPE, status)
+
+            if let failed: Result.ERROR[int, int] = probed then
+                return Result.ERROR[Descriptor, Error](_descriptor_failure(failed.error))
+            fi
+
+            let kind = _kind(status)
+
+            if kind == S_IFDIR then
+                return Result.ERROR[Descriptor, Error](Error.UNSUPPORTED("descriptor {number} is a directory, which can't be read as a stream"))
+            fi
+
+            let flags = POSIX_IO.fcntl(number, POSIX_IO.F_GETFL, 0)
+
+            if let failed: Result.ERROR[int, int] = flags then
+                return Result.ERROR[Descriptor, Error](_descriptor_failure(failed.error))
+            fi
+
+            let access = flags! & POSIX_IO.O_ACCMODE
+            let readable = access != POSIX_IO.O_WRONLY
+            let writable = access != POSIX_IO.O_RDONLY
+
+            POSIX_IO.ignore_broken_pipes()
+
+            if kind == S_IFSOCK then
+                return _descriptor(number, owned, STREAM_END(number, owned, -1, STREAM_MODE.SOCKET, readable, writable, false))
+            elif kind == S_IFREG \/ kind == S_IFBLK then
+                return _descriptor(number, owned, STREAM_END(number, owned, -1, STREAM_MODE.BLOCKING, readable, writable, false))
+            fi
+
+            // A pipe, a FIFO or a terminal: a new open file description of
+            // the same object, whose non-blocking flag is this program's
+            // alone.
+            let reopened = POSIX_IO.open("/proc/self/fd/{number}", access | POSIX_IO.O_NONBLOCK | POSIX_IO.O_CLOEXEC | POSIX_IO.O_NOCTTY, 0u)
+
+            if reopened? then
+                return _descriptor(number, owned, STREAM_END(reopened!, true, if owned then number else -1 fi, STREAM_MODE.NON_BLOCKING, readable, writable, false))
+            fi
+
+            return _descriptor(number, owned, STREAM_END(number, owned, -1, STREAM_MODE.READY_FIRST, readable, writable, false))
+        si
+
+        open(path: string, access: Access) -> Future[Result[Descriptor, Error]] static is
+            let status = _status_buffer()
+            let probed = statx(AT_FDCWD, path, 0, STATX_TYPE, status)
+
+            if let failed: Result.ERROR[int, int] = probed then
+                return Result.ERROR[Descriptor, Error](_path_failure(path, failed.error))
+            fi
+
+            let kind = _kind(status)
+
+            if kind == S_IFDIR then
+                return Result.ERROR[Descriptor, Error](Error.UNSUPPORTED("{path} is a directory, which can't be read as a stream"))
+            elif kind == S_IFSOCK then
+                return Result.ERROR[Descriptor, Error](Error.UNSUPPORTED("{path} is a socket, which can't be opened"))
+            fi
+
+            let access_flags =
+                if access == Access.READ then
+                    POSIX_IO.O_RDONLY
+                elif access == Access.WRITE then
+                    POSIX_IO.O_WRONLY
+                else
+                    POSIX_IO.O_RDWR
+                fi
+
+            let fifo = kind == S_IFIFO
+            let delay mut = 10
+
+            do
+                let opened = POSIX_IO.open(path, access_flags | POSIX_IO.O_NONBLOCK | POSIX_IO.O_CLOEXEC | POSIX_IO.O_NOCTTY, 0u)
+
+                if let failed: Result.ERROR[int, int] = opened then
+                    if failed.error == POSIX_IO.EINTR then
+                        continue
+                    fi
+
+                    // A FIFO opened for writing with no reader: there is no
+                    // event for a reader arriving, so try again shortly.
+                    if failed.error == POSIX_IO.ENXIO /\ fifo /\ access == Access.WRITE then
+                        await Concurrency.sleep(delay)
+                        delay = if delay * 2 > 200 then 200 else delay * 2 fi
+                        continue
+                    fi
+
+                    return Result.ERROR[Descriptor, Error](_path_failure(path, failed.error))
+                fi
+
+                let fd = opened!
+                let mode = if kind == S_IFREG \/ kind == S_IFBLK then STREAM_MODE.BLOCKING else STREAM_MODE.NON_BLOCKING fi
+
+                POSIX_IO.ignore_broken_pipes()
+
+                return _descriptor(fd, true, STREAM_END(fd, true, -1, mode, access != Access.WRITE, access != Access.READ, fifo /\ access == Access.READ))
+            od
+        si
+
+        make_fifo(path: string) -> Result[unit, Error] static is
+            let made = mkfifo(path, 0x1B6u)
+
+            if let failed: Result.ERROR[int, int] = made then
+                return Result.ERROR[unit, Error](_path_failure(path, failed.error))
+            fi
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        _descriptor(number: int, owned: bool, end: STREAM_END) -> Result[Descriptor, Error] static =>
+            Result.OK[Descriptor, Error](Descriptor(POSIX_DESCRIPTOR_HANDLE(number, owned, end)))
+
+        _status_buffer() -> ARRAY[ubyte] static => LIST[ubyte](Ghul.Pipes.repeat(0ub, 256)).to_array()
+
+        // The file type in stx_mode, which is at byte 28, little-endian on
+        // every architecture the llvm target builds for.
+        _kind(status: ARRAY[ubyte]) -> int static => (int(status[28]) | (int(status[29]) << 8)) & S_IFMT
+
+        _descriptor_failure(code: int) -> Error static =>
+            if code == POSIX_IO.EBADF then Error.CLOSED else Error.OTHER(Ghul.Interop.error_text(code)) fi
+
+        _path_failure(path: string, code: int) -> Error static =>
+            case code
+            when 2, 20 then Error.NOT_FOUND(path)
+            when 1, 13 then Error.PERMISSION_DENIED(path)
+            else Error.OTHER(Ghul.Interop.error_text(code))
+            esac
+    si
+
+    // A descriptor's stream end, and its two sides.
+    class POSIX_DESCRIPTOR_HANDLE: IO.Posix._DescriptorHandle is
+        _end: STREAM_END
+
+        init(number: int, owned: bool, end: STREAM_END) is
+            super.init(number, owned, POSIX_STREAM_RECEIVER(end), POSIX_STREAM_SENDER(end))
+            _end = end
+        si
+
+        end_sending() is
+            if _end.is_socket then
+                let _ = POSIX_NET.shutdown(_end.fd, 1)
+            else
+                _end.close()
+            fi
+        si
+
+        close() is
+            _end.close()
+        si
+    si
+si

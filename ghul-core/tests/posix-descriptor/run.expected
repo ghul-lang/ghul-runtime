@@ -1,0 +1,17 @@
+fifo: one two null Error.CLOSED
+fifo again: Error.OTHER(message = File exists)
+fifo reader first: arrived
+pipe: 300000 false false true true
+pipe end: null false
+borrow: false true borrowed
+adopt: false
+socket: ping null pong Error.CLOSED
+file: first/second/
+closed while waiting: Error.CLOSED Error.CLOSED
+not open: Error.CLOSED
+directory: Error.UNSUPPORTED(message = DIRECTORY is a directory, which can't be read as a stream)
+missing: Error.NOT_FOUND(name = DIRECTORY/missing)
+send on read end: Error.OTHER(message = Bad file descriptor)
+reader gone: Error.BROKEN
+standard output
+standard: 1 false false
