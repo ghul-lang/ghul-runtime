@@ -12,7 +12,7 @@ namespace Ghul.Internal is
 
     use Address = Net.Address
     use Endpoint = Net.Endpoint
-    use Error = Net.Error
+    use Error = IO.Error
 
     // A connection or a listener the host's helper holds, by its handle.
     class HOST_SOCKET is
@@ -129,7 +129,7 @@ namespace Ghul.Internal is
                 let (code, message) = _code(answer)
 
                 if status == HOST_INBOX.FAILED /\ (code =~ "ENOTFOUND" \/ code =~ "EAI_AGAIN" \/ code =~ "ENODATA") then
-                    return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                    return Result.ERROR[ARRAY[Address], Error](Error.NOT_FOUND(host))
                 fi
 
                 return Result.ERROR[ARRAY[Address], Error](failure(status, answer, Endpoint(Address.ANY, 0)))
@@ -144,7 +144,7 @@ namespace Ghul.Internal is
             od
 
             if addresses.count == 0 then
-                return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                return Result.ERROR[ARRAY[Address], Error](Error.NOT_FOUND(host))
             fi
 
             return Result.OK[ARRAY[Address], Error](addresses.to_array())
@@ -170,8 +170,8 @@ namespace Ghul.Internal is
                 when "ENETDOWN", "ENETUNREACH", "EHOSTUNREACH" then Error.UNREACHABLE(endpoint)
                 when "ETIMEDOUT" then Error.TIMED_OUT(endpoint)
                 when "EADDRINUSE", "EADDRNOTAVAIL" then Error.ADDRESS_IN_USE(endpoint)
-                when "EPERM", "EACCES" then Error.PERMISSION_DENIED(endpoint)
-                when "EPIPE", "ENETRESET", "ECONNABORTED", "ECONNRESET", "ENOTCONN" then Error.RESET
+                when "EPERM", "EACCES" then Error.PERMISSION_DENIED("{endpoint}")
+                when "EPIPE", "ENETRESET", "ECONNABORTED", "ECONNRESET", "ENOTCONN" then Error.BROKEN
                 when "ECANCELED" then Error.CLOSED
                 else Error.OTHER(if message.length > 0 then message else code fi)
                 esac

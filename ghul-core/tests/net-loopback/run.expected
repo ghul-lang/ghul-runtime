@@ -9,7 +9,6 @@ line limit: one over: Error.LINE_TOO_LONG(maximum = 5)
 line limit: again: Error.LINE_TOO_LONG(maximum = 5), 7 bytes kept
 line limit: no line feed yet: Error.LINE_TOO_LONG(maximum = 5)
 line limit: next line: after
-long lines: default maximum 1048576
 long lines: in 300 pieces: 300000
 long lines: over the default: Error.LINE_TOO_LONG(maximum = 1048576)
 long lines: with a larger maximum: 1048578
@@ -22,7 +21,7 @@ every interface: version 6 answered or absent: true
 two peers: echo one, echo two
 refused: true
 in use: true
-not found: Error.HOST_NOT_FOUND(host = no-such-host.invalid)
+not found: Error.NOT_FOUND(name = no-such-host.invalid)
 second receive: a receive is already waiting on this connection
 first receive: 8
 send after close: Error.CLOSED

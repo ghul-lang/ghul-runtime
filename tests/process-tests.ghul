@@ -4,7 +4,7 @@ namespace Tests is
     use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
 
     use Output = Process.Output
-    use Error = Process.Error
+    use Error = IO.Error
 
     @TestClass()
     class ProcessShould is
@@ -33,7 +33,7 @@ namespace Tests is
             let error = _failed(Concurrency.run(Process.run("ghul-no-such-program", [])))
 
             if let n: Error.NOT_FOUND = error then
-                are_equal("ghul-no-such-program", n.program)
+                are_equal("ghul-no-such-program", n.name)
             else
                 fail("expected NOT_FOUND, got {error}")
             fi
@@ -76,7 +76,7 @@ namespace Tests is
             let error: Ghul.Error = _failed(Concurrency.run(Process.run("ghul-no-such-program", [])))
 
             if let n: Error.NOT_FOUND = error then
-                are_equal("ghul-no-such-program", n.program)
+                are_equal("ghul-no-such-program", n.name)
             else
                 fail("expected NOT_FOUND, got {error}")
             fi

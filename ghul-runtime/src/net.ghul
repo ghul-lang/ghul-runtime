@@ -5,6 +5,8 @@ namespace Net is
     use Concurrency.Future
     use Ghul.Result
 
+    use Error = IO.Error
+
     /// An IP address, version 4 or version 6.
     struct Address is
         _bytes: ARRAY[ubyte]
@@ -84,49 +86,6 @@ namespace Net is
         to_string() -> string => if address.is_v6 then "[{address}]:{port}" else "{address}:{port}" fi
     si
 
-    /// Why a network operation failed. Every failure a program is expected
-    /// to handle is one of these; a bug, such as starting a second
-    /// receive while one waits, throws instead.
-    union Error: Ghul.Error is
-        /// The name does not resolve to any address.
-        HOST_NOT_FOUND(host: string)
-
-        /// Nothing is listening at the endpoint.
-        REFUSED(endpoint: Endpoint)
-
-        /// There is no route to the endpoint's host or network.
-        UNREACHABLE(endpoint: Endpoint)
-
-        /// The system gave up waiting for the endpoint to answer.
-        TIMED_OUT(endpoint: Endpoint)
-
-        /// Something else is already listening at the endpoint.
-        ADDRESS_IN_USE(endpoint: Endpoint)
-
-        /// The program may not listen or connect there, such as on a port
-        /// below 1024.
-        PERMISSION_DENIED(endpoint: Endpoint)
-
-        /// The peer reset or abandoned the connection while it was in use.
-        RESET
-
-        /// This program cannot open network connections where it runs, such
-        /// as in a browser.
-        UNSUPPORTED(message: string)
-
-        /// The program closed the listener or connection the operation
-        /// was waiting on, or had closed it before the operation started.
-        CLOSED
-
-        /// A line from the peer is longer than the connection's
-        /// `max_line_length`, which `maximum` gives. What arrived of it
-        /// stays in the connection's `input`.
-        LINE_TOO_LONG(maximum: int)
-
-        /// Any other failure, in the system's words.
-        OTHER(message: string)
-    si
-
     /// The addresses `host` names: an address written out is answered as
     /// itself, and a name is looked up.
     ///
@@ -148,7 +107,7 @@ namespace Ghul.Internal is
     use Ghul.Result
 
     use Address = Net.Address
-    use Error = Net.Error
+    use Error = IO.Error
 
     // Addresses to and from text, the same on every target.
     class ADDRESS_TEXT is
@@ -341,7 +300,7 @@ namespace Ghul.Internal is
                 od
 
                 if addresses.count == 0 then
-                    return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                    return Result.ERROR[ARRAY[Address], Error](Error.NOT_FOUND(host))
                 fi
 
                 return Result.OK[ARRAY[Address], Error](addresses.to_array())
@@ -349,7 +308,7 @@ namespace Ghul.Internal is
                 let code = e.socket_error_code
 
                 if code == System.Net.Sockets.SocketError.HOST_NOT_FOUND \/ code == System.Net.Sockets.SocketError.NO_DATA \/ code == System.Net.Sockets.SocketError.TRY_AGAIN then
-                    return Result.ERROR[ARRAY[Address], Error](Error.HOST_NOT_FOUND(host))
+                    return Result.ERROR[ARRAY[Address], Error](Error.NOT_FOUND(host))
                 fi
 
                 return Result.ERROR[ARRAY[Address], Error](Error.OTHER(e.message))
@@ -419,11 +378,11 @@ namespace Ghul.Internal is
             elif code == System.Net.Sockets.SocketError.ADDRESS_ALREADY_IN_USE then
                 return Error.ADDRESS_IN_USE(endpoint)
             elif code == System.Net.Sockets.SocketError.ACCESS_DENIED then
-                return Error.PERMISSION_DENIED(endpoint)
+                return Error.PERMISSION_DENIED("{endpoint}")
             elif code == System.Net.Sockets.SocketError.OPERATION_ABORTED then
                 return Error.CLOSED
             elif code == System.Net.Sockets.SocketError.CONNECTION_RESET \/ code == System.Net.Sockets.SocketError.CONNECTION_ABORTED \/ code == System.Net.Sockets.SocketError.NETWORK_RESET \/ code == System.Net.Sockets.SocketError.SHUTDOWN then
-                return Error.RESET
+                return Error.BROKEN
             fi
 
             return Error.OTHER(e.message)

@@ -3,7 +3,7 @@ namespace Tests is
     use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
     use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
 
-    use ProcessError = Process.Error
+    use ProcessError = IO.Error
 
     @TestClass()
     class UnwrapFailedExceptionShould is
@@ -56,7 +56,7 @@ namespace Tests is
                 throw Ghul.ErrorException(ProcessError.PERMISSION_DENIED("/dev/null"))
             catch e: Ghul.ErrorException
                 if let d: ProcessError.PERMISSION_DENIED = e.error then
-                    are_equal("/dev/null", d.program)
+                    are_equal("/dev/null", d.name)
                 else
                     fail("expected PERMISSION_DENIED, got {e.error}")
                 fi

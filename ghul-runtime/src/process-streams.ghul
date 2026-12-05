@@ -1,0 +1,736 @@
+namespace Process is
+    use Collections.Iterable
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+
+    /// How a started program's standard input, output or error is
+    /// connected, as a `Command` says.
+    enum Stream is
+        /// A pipe to or from this program, through the `Child`'s `input`,
+        /// `output` or `error`.
+        PIPED,
+
+        /// Shared with this program: the started program reads this
+        /// program's standard input, or writes to its output or error.
+        SHARED,
+
+        /// Connected to nothing: standard input is empty, so the program
+        /// reads its end at once, and what it writes to standard output
+        /// or error is thrown away.
+        NOTHING
+    si
+
+    /// What to start: a program, its arguments, and the setting it starts
+    /// in. A command is a value: each method answers a new command with one
+    /// thing changed, and the command it was called on is unchanged, so one
+    /// command can be the base of several.
+    ///
+    /// A command made with only a program and arguments starts in this
+    /// program's directory and environment, with all three standard streams
+    /// piped to the `Child`.
+    class Command is
+        /// The program to run, as given.
+        program: string
+
+        /// The arguments, in order.
+        arguments: ARRAY[string]
+
+        /// The directory the program starts in, or null for this program's.
+        directory: string?
+
+        /// The changes made to the environment the program inherits, in
+        /// the order they apply: each sets the variable `name` to `value`,
+        /// or removes it where `value` is null.
+        variables: ARRAY[(name: string, value: string?)]
+
+        /// How the program's standard input is connected.
+        input: Stream
+
+        /// How the program's standard output is connected.
+        output: Stream
+
+        /// How the program's standard error is connected.
+        error: Stream
+
+        /// A command to run `program` with `arguments`.
+        ///
+        /// - program: the program to run; a name with no directory is looked
+        ///   for on the `PATH`
+        /// - arguments: the arguments, each passed as one argument, with no shell
+        init(program: string, arguments: Iterable[string]) is
+            self.init(_COMMAND_SETTINGS(program, LIST[string](arguments).to_array(), null, LIST[(name: string, value: string?)]().to_array(), Stream.PIPED, Stream.PIPED, Stream.PIPED))
+        si
+
+        /// A command from the settings one of its methods made. Only the
+        /// library can name the settings type, so code outside it starts
+        /// from `Command(program, arguments)`.
+        ///
+        /// - settings: every part of the command
+        init(settings: _COMMAND_SETTINGS) is
+            program = settings.program
+            arguments = settings.arguments
+            directory = settings.directory
+            variables = settings.variables
+            input = settings.input
+            output = settings.output
+            error = settings.error
+        si
+
+        /// The same command with `more` added after its arguments.
+        ///
+        /// - more: the arguments to add
+        with_arguments(more: Iterable[string]) -> Command is
+            let all = LIST[string](arguments)
+
+            for argument in more do
+                all.add(argument)
+            od
+
+            return Command(_COMMAND_SETTINGS(program, all.to_array(), directory, variables, input, output, error))
+        si
+
+        /// The same command, starting in `path`.
+        ///
+        /// - path: the directory to start in
+        in_directory(path: string) -> Command =>
+            Command(_COMMAND_SETTINGS(program, arguments, path, variables, input, output, error))
+
+        /// The same command, with environment variable `name` set to `value`
+        /// in what it inherits.
+        ///
+        /// - name: the variable's name
+        /// - value: its value
+        with_variable(name: string, value: string) -> Command => _changing(name, value)
+
+        /// The same command, with environment variable `name` removed from
+        /// what it inherits.
+        ///
+        /// - name: the variable's name
+        without_variable(name: string) -> Command => _changing(name, null)
+
+        /// The same command, sharing this program's standard input instead
+        /// of piping it.
+        sharing_input() -> Command => Command(_COMMAND_SETTINGS(program, arguments, directory, variables, Stream.SHARED, output, error))
+
+        /// The same command, sharing this program's standard output instead
+        /// of piping it.
+        sharing_output() -> Command => Command(_COMMAND_SETTINGS(program, arguments, directory, variables, input, Stream.SHARED, error))
+
+        /// The same command, sharing this program's standard error instead
+        /// of piping it.
+        sharing_error() -> Command => Command(_COMMAND_SETTINGS(program, arguments, directory, variables, input, output, Stream.SHARED))
+
+        /// The same command, with its standard input empty, so it reads its
+        /// end at once.
+        without_input() -> Command => Command(_COMMAND_SETTINGS(program, arguments, directory, variables, Stream.NOTHING, output, error))
+
+        /// The same command, with what it writes to standard output thrown
+        /// away.
+        discarding_output() -> Command => Command(_COMMAND_SETTINGS(program, arguments, directory, variables, input, Stream.NOTHING, error))
+
+        /// The same command, with what it writes to standard error thrown
+        /// away.
+        discarding_error() -> Command => Command(_COMMAND_SETTINGS(program, arguments, directory, variables, input, output, Stream.NOTHING))
+
+        _changing(name: string, value: string?) -> Command is
+            let changed = LIST[(name: string, value: string?)](variables)
+            changed.add((name, value))
+
+            return Command(_COMMAND_SETTINGS(program, arguments, directory, changed.to_array(), input, output, error))
+        si
+    si
+
+    // Every part of a `Command`, for the command its methods make. The
+    // leading underscore keeps the type to this library.
+    class _COMMAND_SETTINGS is
+        program: string public
+        arguments: ARRAY[string] public
+        directory: string? public
+        variables: ARRAY[(name: string, value: string?)] public
+        input: Stream public
+        output: Stream public
+        error: Stream public
+
+        init(
+            program: string,
+            arguments: ARRAY[string],
+            directory: string?,
+            variables: ARRAY[(name: string, value: string?)],
+            input: Stream,
+            output: Stream,
+            error: Stream
+        ) is
+            self.program = program
+            self.arguments = arguments
+            self.directory = directory
+            self.variables = variables
+            self.input = input
+            self.output = output
+            self.error = error
+        si
+    si
+
+    // What a target's `start` holds for a started program: its process id,
+    // its three streams, its exit, and how to kill it and let it go. Each
+    // target that can start a program subclasses it. The leading underscore
+    // keeps the type to this library.
+    class _ChildHandle abstract is
+        id: int public
+        input: IO.Sender public
+        output: IO.Receiver public
+        error: IO.Receiver public
+        exited: Future[int] public
+
+        init(id: int, input: IO.Sender, output: IO.Receiver, error: IO.Receiver, exited: Future[int]) is
+            self.id = id
+            self.input = input
+            self.output = output
+            self.error = error
+            self.exited = exited
+        si
+
+        // Ends the program, and with `whole_tree`, every program it started.
+        // Ending one that has already ended does nothing.
+        kill(whole_tree: bool)
+
+        // Lets go of the pipes and anything else held for the program.
+        release()
+    si
+
+    /// A started program. Disposing of it closes this end of its pipes and
+    /// kills it if it is still running.
+    class Child: Ghul.Disposable is
+        _handle: _ChildHandle
+        _disposed: bool
+
+        /// The operating system's process id.
+        id: int
+
+        /// Its standard input. Where the command didn't pipe it, sending
+        /// answers `IO.Error.CLOSED`.
+        input: IO.Sender
+
+        /// Its standard output. Where the command didn't pipe it, receiving
+        /// answers the end at once.
+        output: IO.Receiver
+
+        /// Its standard error. Where the command didn't pipe it, receiving
+        /// answers the end at once.
+        error: IO.Receiver
+
+        /// A started program, from what `Process.start` holds for it. Only
+        /// the library can name the handle type, so code outside it gets a
+        /// child from `Process.start`.
+        ///
+        /// - handle: what the target holds for the program
+        init(handle: _ChildHandle) is
+            _handle = handle
+            id = handle.id
+            input = handle.input
+            output = handle.output
+            error = handle.error
+        si
+
+        /// Completes with the exit status once the program has ended: its
+        /// code, or 128 plus the signal's number where a signal ended it.
+        /// It says nothing about `output` and `error`, which can still hold
+        /// what the program wrote: read them to their end as well.
+        exited: Future[int] => _handle.exited
+
+        /// The exit status once this program has seen the child end, or
+        /// null until then.
+        exit_code: int? => if _handle.exited.is_completed then _handle.exited.result else null fi
+
+        /// The exit status, or null where the program is still running
+        /// after `milliseconds`. The program is left running.
+        ///
+        /// - milliseconds: how long to wait
+        wait(milliseconds: int) -> Future[int?] is
+            if _handle.exited.is_completed then
+                return _handle.exited.result
+            fi
+
+            let first = Concurrency.Completer[int?]()
+
+            Concurrency.detach(_when_exited(first))
+            Concurrency.detach(_when_waited(first, milliseconds))
+
+            return await first.task
+        si
+
+        _when_exited(first: Concurrency.Completer[int?]) -> Future is
+            first.try_set_result(await _handle.exited)
+        si
+
+        _when_waited(first: Concurrency.Completer[int?], milliseconds: int) -> Future is
+            await Concurrency.sleep(milliseconds)
+            first.try_set_result(null)
+        si
+
+        /// Ends the program at once: SIGKILL, or TerminateProcess on .NET
+        /// under Windows. Ending one that has already ended does nothing.
+        kill() is
+            _handle.kill(false)
+        si
+
+        /// Ends the program and every program it started: on llvm and
+        /// under Node the process group it was started in, and on .NET the
+        /// programs descended from it. A program that left the group, as
+        /// `setsid` does, is reached only on .NET.
+        kill_tree() is
+            _handle.kill(true)
+        si
+
+        /// Closes this end of the pipes, and kills the program if it is
+        /// still running.
+        dispose() is
+            if _disposed then
+                return
+            fi
+
+            _disposed = true
+
+            if !_handle.exited.is_completed then
+                _handle.kill(false)
+            fi
+
+            _handle.release()
+        si
+    si
+
+    /// Starts `command` and answers the running program at once; it runs
+    /// while the caller's other tasks go on.
+    ///
+    /// - command: what to start
+    @IF.dotnet()
+    start(command: Command) -> Future[Result[Child, Error]] => Ghul.Internal.DOTNET_PROCESS.start(command)
+
+    /// Starts `command` and answers the running program at once; it runs
+    /// while the caller's other tasks go on. On llvm and wasm this answers
+    /// `IO.Error.UNSUPPORTED` for now.
+    ///
+    /// - command: what to start
+    @IF.not.dotnet()
+    start(command: Command) -> Future[Result[Child, Error]] is
+        return Result.ERROR[Child, Error](Error.UNSUPPORTED("starting a program with streams is not available on this target yet"))
+    si
+
+    /// Runs `command` and answers when the program has ended, with what it
+    /// wrote to its output and error. A stream the command shares or
+    /// discards reads as empty in the `Output`, and a piped standard input
+    /// is closed at once, so the program reads its end.
+    ///
+    /// - command: what to run
+    run(command: Command) -> Future[Result[Output, Error]] => _run(command, null, 0)
+
+    /// Runs `command`, writing `input` to its standard input and then
+    /// closing it, and answers when the program has ended, with what it
+    /// wrote. Where it is still running after `timeout_milliseconds`, it
+    /// and every program it started are killed, and the `Output` says
+    /// `timed_out`.
+    ///
+    /// - command: what to run; its standard input should be piped
+    /// - input: what to write to standard input
+    /// - timeout_milliseconds: how long to let it run
+    run(command: Command, input: string, timeout_milliseconds: int) -> Future[Result[Output, Error]] =>
+        _run(command, input, timeout_milliseconds)
+
+    _run(command: Command, input: string?, timeout_milliseconds: int) -> Future[Result[Output, Error]] is
+        let started = await start(command)
+
+        if let failed: Result.ERROR[Child, Error] = started then
+            return Result.ERROR[Output, Error](failed.error)
+        fi
+
+        let child = started!
+
+        try
+            // Both streams are read, and the input written, at once, so a
+            // program that fills one pipe while nothing reads it can't stop.
+            let output = child.output.receive_all()
+            let error = child.error.receive_all()
+            let sent = _send_and_close(child.input, input)
+
+            let timed_out mut = false
+            let exit_code mut = 0
+
+            if timeout_milliseconds > 0 then
+                if let code = await child.wait(timeout_milliseconds) then
+                    exit_code = code
+                else
+                    timed_out = true
+                    child.kill_tree()
+                    exit_code = await child.exited
+                fi
+            else
+                exit_code = await child.exited
+            fi
+
+            await sent
+
+            return Result.OK[Output, Error](Output(exit_code, (await output) ?? "", (await error) ?? "", timed_out))
+        finally
+            child.dispose()
+        yrt
+    si
+
+    // A program that doesn't read its input, or ends before it does, isn't
+    // a failure of the run, so whether the input arrived only decides
+    // whether there is any point closing the stream.
+    _send_and_close(sink: IO.Sender, input: string?) -> Future[bool] is
+        if let text = input then
+            if !(await sink.send(text))? then
+                return false
+            fi
+        fi
+
+        return (await sink.close_sending())?
+    si
+si
+
+namespace Ghul.Internal is
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+
+    // The stream of a program the command didn't pipe: nothing arrives.
+    class NO_RECEIVER: IO.Receiver is
+        input: IO.Bytes public
+
+        init() is
+            input = IO.Bytes()
+        si
+
+        receive() -> Future[Result[int, Error]] is
+            return Result.OK[int, Error](0)
+        si
+
+        receive_line() -> Future[Result[string?, Error]] => STREAMS.receive_line(self, STREAMS.DEFAULT_MAX_LINE_LENGTH)
+        receive_line(max_length: int) -> Future[Result[string?, Error]] => STREAMS.receive_line(self, max_length)
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] => STREAMS.receive_bytes(self, count)
+        receive_all() -> Future[Result[string, Error]] => STREAMS.receive_all(self)
+    si
+
+    // The standard input of a program the command didn't pipe: nothing
+    // sent arrives, and saying nothing more is coming changes nothing.
+    class NO_SENDER: IO.Sender is
+        output: IO.Bytes public
+
+        init() is
+            output = IO.Bytes()
+        si
+
+        flush() -> Future[Result[unit, Error]] is
+            return Result.ERROR[unit, Error](Error.CLOSED)
+        si
+
+        send(text: string) -> Future[Result[unit, Error]] => STREAMS.send(self, text)
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] => STREAMS.send(self, bytes)
+        send_line(text: string) -> Future[Result[unit, Error]] => STREAMS.send_line(self, text)
+
+        close_sending() -> Future[Result[unit, Error]] is
+            return Result.OK[unit, Error](unit())
+        si
+    si
+si
+
+@IF.dotnet()
+namespace Ghul.Internal is
+    use Collections.LIST
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+    use Command = Process.Command
+    use Child = Process.Child
+    use Stream = Process.Stream
+
+    // Process.start on .NET, over System.Diagnostics.Process.
+    class DOTNET_PROCESS is
+        start(command: Command) -> Future[Result[Child, Error]] static is
+            if let directory = command.directory then
+                if !IO.Directory.exists(directory) then
+                    return Result.ERROR[Child, Error](Error.NOT_FOUND(directory))
+                fi
+            fi
+
+            let start_info = System.Diagnostics.ProcessStartInfo(command.program)
+
+            for argument in command.arguments do
+                start_info.argument_list.add(argument)
+            od
+
+            start_info.use_shell_execute = false
+
+            if let directory = command.directory then
+                start_info.working_directory = directory
+            fi
+
+            for change in command.variables do
+                if let value = change.value then
+                    start_info.environment[change.name] = value
+                else
+                    start_info.environment.remove(change.name)
+                fi
+            od
+
+            start_info.redirect_standard_input = command.input != Stream.SHARED
+            start_info.redirect_standard_output = command.output != Stream.SHARED
+            start_info.redirect_standard_error = command.error != Stream.SHARED
+
+            let started: System.Diagnostics.Process? mut = null
+
+            try
+                started = System.Diagnostics.Process.start(start_info)
+            catch e: System.ComponentModel.Win32Exception
+                return Result.ERROR[Child, Error](PROCESS_HOST.start_failure(command.program, e.native_error_code, e.message, System.OperatingSystem.is_windows()))
+            yrt
+
+            if !started? then
+                return Result.ERROR[Child, Error](Error.OTHER("Could not start {command.program}"))
+            fi
+
+            let process = started
+
+            let input: IO.Sender = _sender(process, command.input)
+            let output: IO.Receiver = _receiver(process, command.output, true)
+            let error: IO.Receiver = _receiver(process, command.error, false)
+
+            return Result.OK[Child, Error](Child(DOTNET_CHILD_HANDLE(process, input, output, error)))
+        si
+
+        _sender(process: System.Diagnostics.Process, stream: Stream) -> IO.Sender static is
+            if stream == Stream.PIPED then
+                return DOTNET_PIPE_SENDER(process.standard_input.base_stream)
+            elif stream == Stream.NOTHING then
+                process.standard_input.close()
+            fi
+
+            return NO_SENDER()
+        si
+
+        // A shared stream was not redirected, and .NET throws on reading
+        // the process's standard output or error then.
+        _receiver(process: System.Diagnostics.Process, stream: Stream, standard_output: bool) -> IO.Receiver static is
+            if stream == Stream.SHARED then
+                return NO_RECEIVER()
+            fi
+
+            let pipe = if standard_output then process.standard_output.base_stream else process.standard_error.base_stream fi
+
+            if stream == Stream.PIPED then
+                return DOTNET_PIPE_RECEIVER(pipe)
+            fi
+
+            // Drained and dropped, so a program writing a lot can't stop.
+            Concurrency.detach(pipe.copy_to_async(IO.Stream.null))
+
+            return NO_RECEIVER()
+        si
+    si
+
+    // A program DOTNET_PROCESS started.
+    class DOTNET_CHILD_HANDLE: Process._ChildHandle is
+        _process: System.Diagnostics.Process
+
+        init(process: System.Diagnostics.Process, input: IO.Sender, output: IO.Receiver, error: IO.Receiver) is
+            super.init(process.id, input, output, error, _exit_code(process))
+            _process = process
+        si
+
+        _exit_code(process: System.Diagnostics.Process) -> Future[int] static is
+            await process.wait_for_exit_async(System.Threading.CancellationToken.none)
+
+            return process.exit_code
+        si
+
+        kill(whole_tree: bool) is
+            try
+                _process.kill(whole_tree)
+            catch e: Ghul.InvalidOperationException
+                // It has already ended.
+            catch e: System.ComponentModel.Win32Exception
+                // It is ending, or can't be reached; there is nothing to do.
+            yrt
+        si
+
+        release() is
+            if let pipe = cast DOTNET_PIPE_SENDER?(input) then
+                pipe.close()
+            fi
+
+            if let pipe = cast DOTNET_PIPE_RECEIVER?(output) then
+                pipe.close()
+            fi
+
+            if let pipe = cast DOTNET_PIPE_RECEIVER?(error) then
+                pipe.close()
+            fi
+
+            // Disposed only once the exit has been seen: a process disposed
+            // before it ends never completes `exited`.
+            Concurrency.detach(_dispose_once_exited())
+        si
+
+        _dispose_once_exited() -> Future is
+            await exited
+            _process.dispose()
+        si
+    si
+
+    // The reading end of a pipe from a started program.
+    class DOTNET_PIPE_RECEIVER: IO.Receiver is
+        _stream: IO.Stream
+        _buffer: ARRAY[ubyte]
+        _receiving: bool
+        _closed: bool
+
+        input: IO.Bytes public
+
+        init(stream: IO.Stream) is
+            _stream = stream
+            _buffer = LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
+            input = IO.Bytes()
+        si
+
+        receive() -> Future[Result[int, Error]] is
+            if _closed then
+                return Result.ERROR[int, Error](Error.CLOSED)
+            fi
+
+            if _receiving then
+                throw Ghul.InvalidOperationException("a receive is already waiting on this stream")
+            fi
+
+            _receiving = true
+
+            let wait = WAIT.start(_ is si)
+
+            try
+                let got = await _stream.read_async(System.Memory[ubyte](_buffer, 0, _buffer.count), wait.token)
+
+                if _closed then
+                    return Result.ERROR[int, Error](Error.CLOSED)
+                fi
+
+                input.put(_buffer, 0, got)
+
+                return Result.OK[int, Error](got)
+            catch e: Ghul.ObjectDisposedException
+                return Result.ERROR[int, Error](Error.CLOSED)
+            catch e: IO.IOException
+                if _closed then
+                    return Result.ERROR[int, Error](Error.CLOSED)
+                fi
+
+                return Result.ERROR[int, Error](Error.OTHER(e.message))
+            finally
+                _receiving = false
+            yrt
+        si
+
+        receive_line() -> Future[Result[string?, Error]] => STREAMS.receive_line(self, STREAMS.DEFAULT_MAX_LINE_LENGTH)
+        receive_line(max_length: int) -> Future[Result[string?, Error]] => STREAMS.receive_line(self, max_length)
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] => STREAMS.receive_bytes(self, count)
+        receive_all() -> Future[Result[string, Error]] => STREAMS.receive_all(self)
+
+        close() is
+            if _closed then
+                return
+            fi
+
+            _closed = true
+            _stream.dispose()
+        si
+    si
+
+    // The writing end of the pipe to a started program's standard input.
+    class DOTNET_PIPE_SENDER: IO.Sender is
+        _stream: IO.Stream
+        _sending: bool
+        _closed: bool
+
+        output: IO.Bytes public
+
+        init(stream: IO.Stream) is
+            _stream = stream
+            output = IO.Bytes()
+        si
+
+        flush() -> Future[Result[unit, Error]] is
+            if _closed then
+                return Result.ERROR[unit, Error](Error.CLOSED)
+            fi
+
+            if _sending then
+                throw Ghul.InvalidOperationException("a send is already waiting on this stream")
+            fi
+
+            _sending = true
+
+            let bytes = output.take(output.count)
+            let wait = WAIT.start(_ is si)
+
+            try
+                await _stream.write_async(System.ReadOnlyMemory[ubyte](bytes, 0, bytes.count), wait.token)
+                await _stream.flush_async(wait.token)
+
+                return Result.OK[unit, Error](unit())
+            catch e: Ghul.ObjectDisposedException
+                return Result.ERROR[unit, Error](Error.CLOSED)
+            catch e: IO.IOException
+                // What was not sent goes back to the front of `output`,
+                // ahead of anything put there while the send waited. A
+                // pipe write doesn't say how much went, so all of it does.
+                let added = output.take(output.count)
+                output.put(bytes)
+                output.put(added)
+
+                if _closed then
+                    return Result.ERROR[unit, Error](Error.CLOSED)
+                fi
+
+                return Result.ERROR[unit, Error](Error.BROKEN)
+            finally
+                _sending = false
+            yrt
+        si
+
+        send(text: string) -> Future[Result[unit, Error]] => STREAMS.send(self, text)
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] => STREAMS.send(self, bytes)
+        send_line(text: string) -> Future[Result[unit, Error]] => STREAMS.send_line(self, text)
+
+        close_sending() -> Future[Result[unit, Error]] is
+            let flushed = await flush()
+
+            if let failed: Result.ERROR[unit, Error] = flushed then
+                return flushed
+            fi
+
+            close()
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        close() is
+            if _closed then
+                return
+            fi
+
+            _closed = true
+
+            try
+                _stream.dispose()
+            catch e: IO.IOException
+                // The program has already gone; the pipe is closed regardless.
+            yrt
+        si
+    si
+si

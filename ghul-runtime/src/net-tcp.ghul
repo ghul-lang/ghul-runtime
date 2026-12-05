@@ -5,7 +5,7 @@ namespace Net.Tcp is
 
     use Address = Net.Address
     use Endpoint = Net.Endpoint
-    use Error = Net.Error
+    use Error = IO.Error
     use NET_HOST = Ghul.Internal.NET_HOST
 
     /// A connection to `port` on `host`, trying each address `host`
@@ -21,7 +21,7 @@ namespace Net.Tcp is
             return Result.ERROR[Connection, Error](failed.error)
         fi
 
-        let last: Error mut = Error.HOST_NOT_FOUND(host)
+        let last: Error mut = Error.NOT_FOUND(host)
 
         for address in resolved! do
             let attempt = await connect(Endpoint(address, port))
@@ -292,7 +292,7 @@ namespace Net.Tcp is
     /// starting a second of either while the first is waiting throws
     /// `Ghul.InvalidOperationException`. After `close`, every operation
     /// answers `Error.CLOSED`, as does one that was waiting when it closed.
-    class Connection: Ghul.Disposable is
+    class Connection: Ghul.Disposable, IO.Receiver, IO.Sender is
         /// This end of the connection.
         local: Endpoint public
 
@@ -305,10 +305,6 @@ namespace Net.Tcp is
         /// What is to be sent to the peer and has not been sent yet.
         output: IO.Bytes public
 
-        /// The longest line `receive_line` answers, in bytes, not counting
-        /// its line break: 1 MiB unless the program sets another. A longer
-        /// line answers `Error.LINE_TOO_LONG`.
-        max_line_length: int public
 
         _receiving: bool
         _sending: bool
@@ -334,7 +330,6 @@ namespace Net.Tcp is
             remote = NET_HOST.from_dotnet(socket.remote_end_point)
             input = IO.Bytes()
             output = IO.Bytes()
-            max_line_length = 1024 * 1024
         si
 
         @IF.llvm()
@@ -345,7 +340,6 @@ namespace Net.Tcp is
             remote = socket.remote
             input = IO.Bytes()
             output = IO.Bytes()
-            max_line_length = 1024 * 1024
         si
 
         @IF.wasm()
@@ -355,7 +349,6 @@ namespace Net.Tcp is
             remote = socket.remote
             input = IO.Bytes()
             output = IO.Bytes()
-            max_line_length = 1024 * 1024
         si
 
         /// The .NET socket the connection reads and writes. Reading or
@@ -441,67 +434,32 @@ namespace Net.Tcp is
         /// finished sending, answers what is left as a last line, and then
         /// null.
         ///
-        /// A line longer than `max_line_length` answers
-        /// `Error.LINE_TOO_LONG`, and nothing more is received for it. What
-        /// arrived of the line stays in `input`, so each later call answers
-        /// the same error until the program takes it from there or closes
-        /// the connection.
-        receive_line() -> Future[Result[string?, Error]] is
-            do
-                if let length = input.line_length() then
-                    if length > max_line_length then
-                        return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_line_length))
-                    fi
+        /// A line longer than 1 MiB answers `Error.LINE_TOO_LONG`, and
+        /// nothing more is received for it. What arrived of the line stays
+        /// in `input`, so each later call answers the same error until the
+        /// program takes it from there or closes the connection.
+        receive_line() -> Future[Result[string?, Error]] =>
+            Ghul.Internal.STREAMS.receive_line(self, Ghul.Internal.STREAMS.DEFAULT_MAX_LINE_LENGTH)
 
-                    return Result.OK[string?, Error](input.take_line())
-                fi
-
-                // With no line feed buffered, everything buffered is one
-                // line, less a carriage return that may yet end it.
-                if input.count - 1 > max_line_length then
-                    return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_line_length))
-                fi
-
-                let got = await receive()
-
-                if let failed: Result.ERROR[int, Error] = got then
-                    return Result.ERROR[string?, Error](failed.error)
-                fi
-
-                if got! == 0 then
-                    if input.count > max_line_length then
-                        return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_line_length))
-                    fi
-
-                    return Result.OK[string?, Error](input.take_rest())
-                fi
-            od
-        si
+        /// The next line from the peer, as `receive_line()` answers it, with
+        /// a line longer than `max_length` bytes, not counting its line
+        /// break, answering `Error.LINE_TOO_LONG`.
+        ///
+        /// - max_length: the longest line to accept, in bytes
+        receive_line(max_length: int) -> Future[Result[string?, Error]] =>
+            Ghul.Internal.STREAMS.receive_line(self, max_length)
 
         /// The next `count` bytes from the peer, or null where the peer
         /// finishes sending before that many arrive. Throws
         /// `Ghul.ArgumentOutOfRangeException` when `count` is negative.
         ///
         /// - count: how many bytes
-        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] is
-            if count < 0 then
-                throw Ghul.ArgumentOutOfRangeException("count", "count is negative")
-            fi
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] =>
+            Ghul.Internal.STREAMS.receive_bytes(self, count)
 
-            while input.count < count do
-                let got = await receive()
-
-                if let failed: Result.ERROR[int, Error] = got then
-                    return Result.ERROR[ARRAY[ubyte]?, Error](failed.error)
-                fi
-
-                if got! == 0 then
-                    return Result.OK[ARRAY[ubyte]?, Error](null)
-                fi
-            od
-
-            return Result.OK[ARRAY[ubyte]?, Error](input.take(count))
-        si
+        /// Everything the peer sends until it finishes sending, with
+        /// whatever was already in `input`, decoded as UTF-8.
+        receive_all() -> Future[Result[string, Error]] => Ghul.Internal.STREAMS.receive_all(self)
 
         /// Sends everything in `output` to the peer.
         flush() -> Future[Result[unit, Error]] is
@@ -589,27 +547,18 @@ namespace Net.Tcp is
         /// Sends `text`, as UTF-8, after anything already in `output`.
         ///
         /// - text: what to send
-        send(text: string) -> Future[Result[unit, Error]] is
-            output.put(text)
-            return await flush()
-        si
+        send(text: string) -> Future[Result[unit, Error]] => Ghul.Internal.STREAMS.send(self, text)
 
         /// Sends `bytes` after anything already in `output`.
         ///
         /// - bytes: what to send
-        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] is
-            output.put(bytes)
-            return await flush()
-        si
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] => Ghul.Internal.STREAMS.send(self, bytes)
 
         /// Sends `text`, as UTF-8, and then a line feed, after anything
         /// already in `output`.
         ///
         /// - text: the line, without its break
-        send_line(text: string) -> Future[Result[unit, Error]] is
-            output.put_line(text)
-            return await flush()
-        si
+        send_line(text: string) -> Future[Result[unit, Error]] => Ghul.Internal.STREAMS.send_line(self, text)
 
         /// Sends everything in `output`, and then tells the peer nothing
         /// more will be sent, so the peer's receives answer the end. This

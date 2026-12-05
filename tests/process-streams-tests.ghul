@@ -1,0 +1,207 @@
+namespace Tests is
+    use Ghul
+    use Ghul.Result
+
+    use Concurrency.Future
+    use Concurrency.run
+
+    use Process.Command
+    use Process.Child
+
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    @TestClass()
+    class ProcessStreamsShould is
+        init() is si
+
+        @Test()
+        leave_a_command_unchanged_when_a_method_makes_a_new_one() is
+            let base = Command("printf", ["a"])
+            let changed = base.with_arguments(["b"]).in_directory("/").with_variable("X", "1").discarding_error()
+
+            are_equal(1, base.arguments.count)
+            is_true(!base.directory?)
+            are_equal(0, base.variables.count)
+            is_true(base.error == Process.Stream.PIPED)
+
+            are_equal(2, changed.arguments.count)
+            are_equal("/", changed.directory)
+            are_equal(1, changed.variables.count)
+            is_true(changed.error == Process.Stream.NOTHING)
+        si
+
+        @Test()
+        send_to_a_program_and_receive_what_it_writes_back_line_by_line() is
+            run(() is
+                let child = use (await Process.start(Command("cat", [])))!
+
+                await child.input.send_line("one")!
+                are_equal("one", await child.output.receive_line()!)
+
+                await child.input.send_line("two")!
+                are_equal("two", await child.output.receive_line()!)
+
+                await child.input.close_sending()!
+
+                is_true(!(await child.output.receive_line()!)?)
+                are_equal(0, await child.exited)
+            si)
+        si
+
+        @Test()
+        keep_output_error_and_exit_status_apart() is
+            run(() is
+                let child = use (await Process.start(Command("/bin/sh", ["-c", "printf out; printf err >&2; exit 3"])))!
+
+                are_equal("out", await child.output.receive_all()!)
+                are_equal("err", await child.error.receive_all()!)
+                are_equal(3, await child.exited)
+                are_equal(3, child.exit_code)
+            si)
+        si
+
+        @Test()
+        start_in_the_directory_and_environment_the_command_gives() is
+            run(() is
+                let command =
+                    Command("/bin/sh", ["-c", "pwd; printf '%s|%s' \"$GHUL_SET\" \"${{HOME-gone}}\""])
+                        .in_directory("/")
+                        .with_variable("GHUL_SET", "set")
+                        .without_variable("HOME")
+
+                let child = use (await Process.start(command))!
+
+                are_equal("/\nset|gone", await child.output.receive_all()!)
+                are_equal(0, await child.exited)
+            si)
+        si
+
+        @Test()
+        answer_not_found_for_a_missing_directory_or_program() is
+            run(() is
+                _is_not_found(await Process.start(Command("pwd", []).in_directory("/ghul-no-such-directory")), "/ghul-no-such-directory")
+                _is_not_found(await Process.start(Command("ghul-no-such-program", [])), "ghul-no-such-program")
+            si)
+        si
+
+        @Test()
+        read_the_end_at_once_from_a_stream_the_command_did_not_pipe() is
+            run(() is
+                let command = Command("/bin/sh", ["-c", "cat; printf out; printf err >&2"]).without_input().discarding_output().discarding_error()
+                let child = use (await Process.start(command))!
+
+                are_equal("", await child.output.receive_all()!)
+                are_equal("", await child.error.receive_all()!)
+                _is_closed(await child.input.send_line("ignored"))
+                are_equal(0, await child.exited)
+            si)
+        si
+
+        @Test()
+        start_a_program_sharing_all_three_streams() is
+            run(() is
+                let command = Command("true", []).sharing_input().sharing_output().sharing_error()
+                let child = use (await Process.start(command))!
+
+                are_equal("", await child.output.receive_all()!)
+                are_equal("", await child.error.receive_all()!)
+                _is_closed(await child.input.send_line("ignored"))
+                are_equal(0, await child.exited)
+            si)
+        si
+
+        @Test()
+        answer_null_from_wait_while_the_program_runs_and_end_it_with_kill() is
+            run(() is
+                let child = use (await Process.start(Command("sleep", ["30"])))!
+
+                is_true(!(await child.wait(50))?)
+                is_true(!child.exit_code?)
+
+                child.kill()
+
+                are_equal(128 + 9, await child.wait(10000))
+                are_equal(128 + 9, child.exit_code)
+            si)
+        si
+
+        @Test()
+        end_the_programs_a_program_started_with_kill_tree() is
+            run(() is
+                let child = use (await Process.start(Command("/bin/sh", ["-c", "sleep 30 & echo started; wait"])))!
+
+                are_equal("started", await child.output.receive_line()!)
+
+                child.kill_tree()
+
+                is_true((await child.wait(10000))?)
+
+                // The grandchild held the output pipe open; with it gone too,
+                // the output ends.
+                is_true(!(await child.output.receive_line()!)?)
+            si)
+        si
+
+        @Test()
+        kill_a_running_program_when_disposed() is
+            run(() is
+                let child = (await Process.start(Command("sleep", ["30"])))!
+                let exited = child.exited
+
+                child.dispose()
+
+                are_equal(128 + 9, await exited)
+            si)
+        si
+
+        @Test()
+        run_a_command_writing_its_input_and_collecting_its_output() is
+            run(() is
+                let output = (await Process.run(Command("/bin/sh", ["-c", "cat; printf err >&2; exit 2"]), "in\nput", 10000))!
+
+                are_equal("in\nput", output.output)
+                are_equal("err", output.error)
+                are_equal(2, output.exit_code)
+                is_true(!output.timed_out)
+            si)
+        si
+
+        @Test()
+        run_a_command_with_its_input_closed_at_once() is
+            run(() is
+                let output = (await Process.run(Command("cat", [])))!
+
+                are_equal("", output.output)
+                are_equal(0, output.exit_code)
+            si)
+        si
+
+        @Test()
+        kill_a_command_that_runs_past_its_timeout() is
+            run(() is
+                let output = (await Process.run(Command("/bin/sh", ["-c", "printf before; sleep 30"]), "", 200))!
+
+                is_true(output.timed_out)
+                are_equal("before", output.output)
+            si)
+        si
+
+        _is_not_found(result: Result[Child, IO.Error], name: string) is
+            if let failed: Result.ERROR[Child, IO.Error] = result then
+                is_true(failed.error =~ IO.Error.NOT_FOUND(name), "{failed.error}")
+            else
+                fail("expected NOT_FOUND({name})")
+            fi
+        si
+
+        _is_closed(result: Result[unit, IO.Error]) is
+            if let failed: Result.ERROR[unit, IO.Error] = result then
+                is_true(failed.error =~ IO.Error.CLOSED, "{failed.error}")
+            else
+                fail("expected CLOSED")
+            fi
+        si
+    si
+si

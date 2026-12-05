@@ -1,0 +1,178 @@
+namespace IO is
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    /// Bytes arriving from somewhere else: a network connection, or a
+    /// started program's standard output or error. What arrives collects in
+    /// `input`, which the receive methods take from. One receive waits at a
+    /// time; starting a second while one waits throws
+    /// `Ghul.InvalidOperationException`.
+    trait Receiver is
+        /// What has arrived and not been taken.
+        input: Bytes
+
+        /// Waits for more to arrive and adds it to `input`, answering how
+        /// many bytes arrived: 0 once the other end has finished sending.
+        receive() -> Future[Result[int, Error]]
+
+        /// The next line, decoded as UTF-8, without its line feed or
+        /// carriage return and line feed. Once the other end has finished
+        /// sending, answers what is left as a last line, and then null.
+        ///
+        /// A line longer than 1 MiB answers `Error.LINE_TOO_LONG`, and
+        /// nothing more is received for it. What arrived of the line stays
+        /// in `input`, so each later call answers the same error until the
+        /// program takes it from there.
+        receive_line() -> Future[Result[string?, Error]]
+
+        /// The next line, as `receive_line()` answers it, with a line longer
+        /// than `max_length` bytes, not counting its line break, answering
+        /// `Error.LINE_TOO_LONG`.
+        ///
+        /// - max_length: the longest line to accept, in bytes
+        receive_line(max_length: int) -> Future[Result[string?, Error]]
+
+        /// The next `count` bytes, or null where the other end finishes
+        /// sending before that many arrive. Throws
+        /// `Ghul.ArgumentOutOfRangeException` when `count` is negative.
+        ///
+        /// - count: how many bytes
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]]
+
+        /// Everything until the other end finishes sending, with whatever
+        /// was already in `input`, decoded as UTF-8.
+        receive_all() -> Future[Result[string, Error]]
+    si
+
+    /// Bytes going somewhere else: a network connection, or a started
+    /// program's standard input. What is to be sent collects in `output`,
+    /// which `flush` sends. One send waits at a time; starting a second
+    /// while one waits throws `Ghul.InvalidOperationException`.
+    trait Sender is
+        /// What is to be sent and has not been sent yet.
+        output: Bytes
+
+        /// Sends everything in `output`. Where sending fails, what was not
+        /// sent stays at the front of `output`.
+        flush() -> Future[Result[unit, Error]]
+
+        /// Sends `text`, as UTF-8, after anything already in `output`.
+        ///
+        /// - text: what to send
+        send(text: string) -> Future[Result[unit, Error]]
+
+        /// Sends `bytes` after anything already in `output`.
+        ///
+        /// - bytes: what to send
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]]
+
+        /// Sends `text`, as UTF-8, and then a line feed, after anything
+        /// already in `output`.
+        ///
+        /// - text: the line, without its break
+        send_line(text: string) -> Future[Result[unit, Error]]
+
+        /// Sends everything in `output`, and then tells the other end
+        /// nothing more is coming, so its receives answer the end.
+        close_sending() -> Future[Result[unit, Error]]
+    si
+si
+
+namespace Ghul.Internal is
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+
+    // What every Receiver and Sender does the same way, over its `input`
+    // or `output` and its own `receive` or `flush`.
+    class STREAMS is
+        // The longest line `receive_line()` answers, in bytes.
+        DEFAULT_MAX_LINE_LENGTH: int static => 1024 * 1024
+
+        receive_line(source: IO.Receiver, max_length: int) -> Future[Result[string?, Error]] static is
+            let input = source.input
+
+            do
+                if let length = input.line_length() then
+                    if length > max_length then
+                        return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_length))
+                    fi
+
+                    return Result.OK[string?, Error](input.take_line())
+                fi
+
+                // With no line feed buffered, everything buffered is one
+                // line, less a carriage return that may yet end it.
+                if input.count - 1 > max_length then
+                    return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_length))
+                fi
+
+                let got = await source.receive()
+
+                if let failed: Result.ERROR[int, Error] = got then
+                    return Result.ERROR[string?, Error](failed.error)
+                fi
+
+                if got! == 0 then
+                    if input.count > max_length then
+                        return Result.ERROR[string?, Error](Error.LINE_TOO_LONG(max_length))
+                    fi
+
+                    return Result.OK[string?, Error](input.take_rest())
+                fi
+            od
+        si
+
+        receive_bytes(source: IO.Receiver, count: int) -> Future[Result[ARRAY[ubyte]?, Error]] static is
+            if count < 0 then
+                throw Ghul.ArgumentOutOfRangeException("count", "count is negative")
+            fi
+
+            while source.input.count < count do
+                let got = await source.receive()
+
+                if let failed: Result.ERROR[int, Error] = got then
+                    return Result.ERROR[ARRAY[ubyte]?, Error](failed.error)
+                fi
+
+                if got! == 0 then
+                    return Result.OK[ARRAY[ubyte]?, Error](null)
+                fi
+            od
+
+            return Result.OK[ARRAY[ubyte]?, Error](source.input.take(count))
+        si
+
+        receive_all(source: IO.Receiver) -> Future[Result[string, Error]] static is
+            do
+                let got = await source.receive()
+
+                if let failed: Result.ERROR[int, Error] = got then
+                    return Result.ERROR[string, Error](failed.error)
+                fi
+
+                if got! == 0 then
+                    return Result.OK[string, Error](source.input.take_rest() ?? "")
+                fi
+            od
+        si
+
+        send(sink: IO.Sender, text: string) -> Future[Result[unit, Error]] static is
+            sink.output.put(text)
+            return await sink.flush()
+        si
+
+        send(sink: IO.Sender, bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] static is
+            sink.output.put(bytes)
+            return await sink.flush()
+        si
+
+        send_line(sink: IO.Sender, text: string) -> Future[Result[unit, Error]] static is
+            sink.output.put_line(text)
+            return await sink.flush()
+        si
+    si
+si

@@ -4,21 +4,22 @@
 use IO.Std.write_line
 use Concurrency.run
 
-describe(result: Ghul.Result[Process.Output, Process.Error]) -> string =>
+describe(result: Ghul.Result[Process.Output, IO.Error]) -> string =>
     if let ran: Ghul.Result.OK = result then
         "ran: [{ran.value.output}] [{ran.value.error}] {ran.value.exit_code}"
     elif let failed: Ghul.Result.ERROR = result then
         case failed.error
-        when n: Process.Error.NOT_FOUND then "not found: {n.program}"
-        when p: Process.Error.PERMISSION_DENIED then "permission denied: {p.program}"
-        when o: Process.Error.OTHER then "other: {o.message}"
+        when n: IO.Error.NOT_FOUND then "not found: {n.name}"
+        when p: IO.Error.PERMISSION_DENIED then "permission denied: {p.name}"
+        when o: IO.Error.OTHER then "other: {o.message}"
+        else "unexpected: {failed.error}"
         esac
     else
         "neither"
     fi
 
 recover(error: Ghul.Error) -> string =>
-    if let n: Process.Error.NOT_FOUND = error then "recovered {n.program}" else "not recovered" fi
+    if let n: IO.Error.NOT_FOUND = error then "recovered {n.name}" else "not recovered" fi
 
 entry() is
     write_line(describe(run(Process.run("/bin/sh", ["-c", "printf out; printf err >&2; exit 4"]))))
@@ -32,7 +33,7 @@ entry() is
         write_line("has a message: {f.error.message.length > 0}")
     fi
 
-    let other: Ghul.Error = Process.Error.OTHER("could not fork")
+    let other: Ghul.Error = IO.Error.OTHER("could not fork")
 
     write_line("other through the trait: {other.message}")
 si
