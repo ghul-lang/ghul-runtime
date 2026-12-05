@@ -1,0 +1,465 @@
+namespace IO is
+    // The C library's file calls the llvm target writes files with. Every
+    // constant here is the same on the x86-64 and AArch64 Linux the target
+    // builds for.
+    @IF.llvm()
+    class _POSIX_FILES is
+        O_RDONLY: int static => 0
+        O_WRONLY: int static => 0x1
+        O_RDWR: int static => 0x2
+        O_CREAT: int static => 0x40
+        O_TRUNC: int static => 0x200
+        O_APPEND: int static => 0x400
+        O_CLOEXEC: int static => 0x80000
+
+        EPERM: int static => 1
+        ENOENT: int static => 2
+        EINTR: int static => 4
+        EACCES: int static => 13
+        ENOTDIR: int static => 20
+        EISDIR: int static => 21
+        ESPIPE: int static => 29
+        EROFS: int static => 30
+        EPIPE: int static => 32
+
+        SEEK_SET: int static => 0
+        SEEK_CUR: int static => 1
+        SEEK_END: int static => 2
+
+        SIG_BLOCK: int static => 0
+        SIG_SETMASK: int static => 2
+
+        // A sigset_t is 128 bytes in musl and glibc alike. SIGPIPE, signal
+        // 13, is bit 4 of its second byte.
+        SIGNAL_SET_SIZE: int static => 128
+        SIGPIPE_BYTE: int static => 1
+        SIGPIPE_BIT: int static => 0x10
+
+        @extern("libc", "open", variadic = 2, errno = -1)
+        open(path: string, flags: int, mode: uint) -> Ghul.Result[int, int] static
+
+        @extern("libc", "write", errno = -1)
+        write(fd: int, bytes: ARRAY[ubyte], count: word) -> Ghul.Result[long, int] static
+
+        @extern("libc", "read", errno = -1)
+        read(fd: int, bytes: ARRAY[ubyte], count: word) -> Ghul.Result[long, int] static
+
+        @extern("libc", "lseek", errno = -1)
+        seek(fd: int, offset: long, whence: int) -> Ghul.Result[long, int] static
+
+        @extern("libc", "ftruncate", errno = -1)
+        truncate(fd: int, length: long) -> Ghul.Result[int, int] static
+
+        @extern("libc", "close", errno = -1)
+        close(fd: int) -> Ghul.Result[int, int] static
+
+        @extern("libc", "pthread_sigmask")
+        signal_mask(how: int, set: ARRAY[ubyte], old: ARRAY[ubyte]) -> int static
+
+        @extern("libc", "sigtimedwait")
+        take_signal(set: ARRAY[ubyte], info: word, timeout: _TIME_SPAN ref) -> int static
+    si
+
+    // A struct timespec.
+    @IF.llvm()
+    @layout("c")
+    struct _TIME_SPAN is
+        seconds: long field public
+        nanoseconds: long field public
+
+        init() is si
+    si
+
+    // How a descriptor is opened for writing: keeping what the file holds,
+    // as File.open_write does; emptying it, as File.create and a
+    // StreamWriter do; or adding to its end, as an appending StreamWriter
+    // does.
+    @IF.llvm()
+    enum _WRITE_MODE is
+        KEEP,
+        TRUNCATE,
+        APPEND
+    si
+
+    // A file open for writing on the host, through its descriptor, which
+    // stays open from construction until `close`. Each write goes straight
+    // to the descriptor, so a pipe or a device sees one open however many
+    // times it is written.
+    @IF.llvm()
+    class _WRITE_DESCRIPTOR is
+        _descriptor: int
+
+        full_path: string
+        is_open: bool
+
+        // Opens the file at `path` for writing, creating it where it does
+        // not exist. Opening a FIFO waits for a reader, as it does on .NET.
+        init(path: string, mode: _WRITE_MODE, readable: bool) is
+            full_path = _FILE_STORE.full(path)
+
+            let access = if readable then _POSIX_FILES.O_RDWR else _POSIX_FILES.O_WRONLY fi
+            let how =
+                case mode
+                when _WRITE_MODE.KEEP then 0
+                when _WRITE_MODE.TRUNCATE then _POSIX_FILES.O_TRUNC
+                when _WRITE_MODE.APPEND then _POSIX_FILES.O_APPEND
+                esac
+
+            let flags = access | how | _POSIX_FILES.O_CREAT | _POSIX_FILES.O_CLOEXEC
+
+            do
+                let opened = _POSIX_FILES.open(full_path, flags, 0x1B6u)
+
+                if let failed: Ghul.Result.ERROR[int, int] = opened then
+                    if failed.error == _POSIX_FILES.EINTR then continue fi
+
+                    throw _failure(failed.error)
+                fi
+
+                _descriptor = opened!
+                break
+            od
+
+            is_open = true
+        si
+
+        // Writes `count` bytes of `bytes` from `offset`, all of them, however
+        // many calls that takes. A write to a pipe whose reader has gone
+        // throws IOException rather than ending the program: SIGPIPE is
+        // held back on this thread for the write, and taken if the write
+        // raised it.
+        write(bytes: ARRAY[ubyte], offset: int, count: int) is
+            _check_open()
+
+            if count <= 0 then
+                return
+            fi
+
+            let pipe_signal = _pipe_signal_set()
+            let old_mask = Ghul._array_new[ubyte](_POSIX_FILES.SIGNAL_SET_SIZE)
+
+            _POSIX_FILES.signal_mask(_POSIX_FILES.SIG_BLOCK, pipe_signal, old_mask)
+
+            let failure mut = 0
+            let rest mut = if offset == 0 then bytes else _FILE_STORE.copy(bytes, offset, count) fi
+            let left mut = count
+
+            while left > 0 do
+                let written = _POSIX_FILES.write(_descriptor, rest, word(left))
+
+                if let failed: Ghul.Result.ERROR[long, int] = written then
+                    if failed.error == _POSIX_FILES.EINTR then continue fi
+
+                    failure = failed.error
+                    break
+                fi
+
+                let done = int(written!)
+
+                left = left - done
+
+                if left > 0 then
+                    rest = _FILE_STORE.copy(rest, done, left)
+                fi
+            od
+
+            let was_blocked = (int(old_mask[_POSIX_FILES.SIGPIPE_BYTE]) & _POSIX_FILES.SIGPIPE_BIT) != 0
+
+            if failure == _POSIX_FILES.EPIPE /\ !was_blocked then
+                let now = _TIME_SPAN()
+
+                _POSIX_FILES.take_signal(pipe_signal, 0w, now ref)
+            fi
+
+            _POSIX_FILES.signal_mask(_POSIX_FILES.SIG_SETMASK, old_mask, Ghul._array_new[ubyte](_POSIX_FILES.SIGNAL_SET_SIZE))
+
+            if failure != 0 then
+                throw IOException("An I/O error occurred with '{full_path}'.")
+            fi
+        si
+
+        // Reads at most `count` bytes into `buffer` from `offset`,
+        // answering how many, which is zero at the end of the file.
+        read(buffer: ARRAY[ubyte], offset: int, count: int) -> int is
+            _check_open()
+
+            let into = if offset == 0 then buffer else Ghul._array_new[ubyte](count) fi
+
+            do
+                let got = _POSIX_FILES.read(_descriptor, into, word(count))
+
+                if let failed: Ghul.Result.ERROR[long, int] = got then
+                    if failed.error == _POSIX_FILES.EINTR then continue fi
+
+                    throw IOException("An I/O error occurred with '{full_path}'.")
+                fi
+
+                let n = int(got!)
+
+                if offset != 0 then
+                    let i mut = 0
+
+                    while i < n do
+                        Ghul._array_set(buffer, offset + i, into[i])
+                        i = i + 1
+                    od
+                fi
+
+                return n
+            od
+        si
+
+        // Moves the file's position, answering where it now is, or null
+        // where the file has no position to move, as a pipe has none.
+        seek(offset: long, whence: int) -> long? is
+            _check_open()
+
+            let moved = _POSIX_FILES.seek(_descriptor, offset, whence)
+
+            if let failed: Ghul.Result.ERROR[long, int] = moved then
+                if failed.error == _POSIX_FILES.ESPIPE then
+                    return null
+                fi
+
+                throw IOException("An I/O error occurred with '{full_path}'.")
+            fi
+
+            return moved!
+        si
+
+        // Makes the file `length` bytes long.
+        truncate(length: long) is
+            _check_open()
+
+            if let failed: Ghul.Result.ERROR[int, int] = _POSIX_FILES.truncate(_descriptor, length) then
+                throw IOException("An I/O error occurred with '{full_path}'.")
+            fi
+        si
+
+        // Closes the descriptor; closing it again does nothing.
+        close() is
+            if is_open then
+                is_open = false
+
+                if let failed: Ghul.Result.ERROR[int, int] = _POSIX_FILES.close(_descriptor) then
+                    if failed.error != _POSIX_FILES.EINTR then
+                        throw IOException("An I/O error occurred with '{full_path}'.")
+                    fi
+                fi
+            fi
+        si
+
+        _check_open() is
+            if !is_open then
+                throw Ghul.ObjectDisposedException(null, "Cannot access a closed file.")
+            fi
+        si
+
+        // The exception .NET throws for an open that failed with `error`.
+        // The file is created where it is missing, so a missing file means
+        // a directory on its path is missing.
+        _failure(error: int) -> Ghul.Exception =>
+            if error == _POSIX_FILES.ENOENT \/ error == _POSIX_FILES.ENOTDIR then
+                _FILE_STORE.missing_part(full_path)
+            elif error == _POSIX_FILES.EACCES \/ error == _POSIX_FILES.EPERM \/ error == _POSIX_FILES.EISDIR \/ error == _POSIX_FILES.EROFS then
+                Ghul.UnauthorizedAccessException("Access to the path '{full_path}' is denied.")
+            else
+                IOException("An I/O error occurred with '{full_path}'.")
+            fi
+
+        _pipe_signal_set() -> ARRAY[ubyte] static is
+            let set = Ghul._array_new[ubyte](_POSIX_FILES.SIGNAL_SET_SIZE)
+
+            Ghul._array_set(set, _POSIX_FILES.SIGPIPE_BYTE, ubyte(_POSIX_FILES.SIGPIPE_BIT))
+
+            return set
+        si
+    si
+
+    // A stream writing a file on the host through its open descriptor,
+    // which disposing the stream closes, as .NET's FileStream does. Writes
+    // collect in a buffer that is written out when it fills, when the
+    // stream is flushed, moved or read, and when it is disposed. The
+    // descriptor and the buffer are its state, which the core keeps until
+    // the stream is disposed, so a stream the program never disposed is
+    // written out and closed as the program ends.
+    @IF.llvm()
+    class _HOST_WRITE_STREAM: Stream is
+        _state: _HOST_WRITE_STATE
+        _slot: int
+        _readable: bool
+
+        init(path: string, mode: _WRITE_MODE, readable: bool) is
+            super.init()
+
+            _readable = readable
+            _state = _HOST_WRITE_STATE(_WRITE_DESCRIPTOR(path, mode, readable))
+            _slot = Ghul.Internal.OPEN_STATES.add(_state)
+        si
+
+        can_read: bool => _readable /\ _state.file.is_open
+        can_write: bool => _state.file.is_open
+        can_seek: bool => _state.file.is_open /\ _state.file.seek(0L, _POSIX_FILES.SEEK_CUR)?
+
+        length: long is
+            _state.flush()
+
+            let here = _position_or_throw()
+            let end = _state.file.seek(0L, _POSIX_FILES.SEEK_END)!
+
+            _state.file.seek(here, _POSIX_FILES.SEEK_SET)
+
+            return end
+        si
+
+        position: long public => (_state.flush(); _position_or_throw()),
+            = value is
+                seek(value, SeekOrigin.BEGIN)
+            si
+
+        read(buffer: ARRAY[ubyte], offset: int, count: int) -> int is
+            if !_readable then
+                throw Ghul.NotSupportedException("Stream does not support reading.")
+            fi
+
+            _check_range(buffer, offset, count)
+            _state.flush()
+
+            return _state.file.read(buffer, offset, count)
+        si
+
+        write(buffer: ARRAY[ubyte], offset: int, count: int) is
+            _check_range(buffer, offset, count)
+            _state.write(buffer, offset, count)
+        si
+
+        seek(offset: long, origin: SeekOrigin) -> long is
+            _state.flush()
+
+            let whence =
+                case origin
+                when SeekOrigin.BEGIN then _POSIX_FILES.SEEK_SET
+                when SeekOrigin.CURRENT then _POSIX_FILES.SEEK_CUR
+                when SeekOrigin.END then _POSIX_FILES.SEEK_END
+                esac
+
+            if let moved = _state.file.seek(offset, whence) then
+                return moved
+            fi
+
+            throw Ghul.NotSupportedException("Stream does not support seeking.")
+        si
+
+        set_length(value: long) is
+            _state.flush()
+            _state.file.truncate(value)
+        si
+
+        flush() =>
+            _state.flush()
+
+        dispose() is
+            if _slot >= 0 then
+                Ghul.Internal.OPEN_STATES.remove(_slot)
+                _slot = -1
+
+                _state.close()
+            fi
+        si
+
+        _position_or_throw() -> long is
+            if let here = _state.file.seek(0L, _POSIX_FILES.SEEK_CUR) then
+                return here
+            fi
+
+            throw Ghul.NotSupportedException("Stream does not support seeking.")
+        si
+
+        _check_range(buffer: ARRAY[ubyte], offset: int, count: int) is
+            if offset < 0 then
+                throw Ghul.ArgumentOutOfRangeException("offset")
+            fi
+
+            if count < 0 then
+                throw Ghul.ArgumentOutOfRangeException("count")
+            fi
+
+            if buffer.count - offset < count then
+                throw Ghul.ArgumentException("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.")
+            fi
+        si
+
+        // A stream the program let go of without disposing it is still
+        // written out and closed.
+        @finalizer()
+        _finalize() is
+            try
+                dispose()
+            catch e: Ghul.Exception
+            yrt
+        si
+    si
+
+    // What a host write stream holds: the file's descriptor, and the bytes
+    // written since they were last written out.
+    @IF.llvm()
+    class _HOST_WRITE_STATE: Ghul.Internal.OpenState is
+        _pending: ARRAY[ubyte]
+        _count: int
+
+        file: _WRITE_DESCRIPTOR
+
+        description: string => file.full_path
+
+        init(file: _WRITE_DESCRIPTOR) is
+            self.file = file
+            _pending = Ghul._array_new[ubyte](4096)
+        si
+
+        write(buffer: ARRAY[ubyte], offset: int, count: int) is
+            if !file.is_open then
+                throw Ghul.ObjectDisposedException(null, "Cannot access a closed file.")
+            fi
+
+            if _count + count > _pending.count then
+                flush()
+            fi
+
+            if count >= _pending.count then
+                file.write(buffer, offset, count)
+                return
+            fi
+
+            let i mut = 0
+
+            while i < count do
+                Ghul._array_set(_pending, _count + i, buffer[offset + i])
+                i = i + 1
+            od
+
+            _count = _count + count
+        si
+
+        flush() is
+            if _count > 0 then
+                let count = _count
+
+                _count = 0
+                file.write(_pending, 0, count)
+            fi
+        si
+
+        close() is
+            if file.is_open then
+                try
+                    flush()
+                finally
+                    file.close()
+                yrt
+            fi
+        si
+
+        close_at_exit() =>
+            close()
+    si
+si

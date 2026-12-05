@@ -1,0 +1,132 @@
+// A file opened for writing stays open until it is disposed, on llvm as on
+// .NET: a StreamWriter on a FIFO is one connection however often it is
+// flushed, writing to a FIFO whose reader has gone throws rather than
+// ending the program, through a writer or File.write_all_text, and
+// File.open_write and File.create behave as .NET's.
+// The same source is built for .NET by dotnet-tests/file-write-descriptor.
+use IO.Std.write_line
+use IO.File
+
+@extern("libc", "mkfifo")
+make_fifo(path: string, mode: uint) -> int
+
+bytes_of(text: string) -> ARRAY[ubyte] => Text.Encoding.utf8.get_bytes(text)
+
+// One reader of the FIFO sees everything a writer flushes in several parts.
+let pipe = "write-descriptor-pipe"
+
+File.delete(pipe)
+assert make_fifo(pipe, 0x180u) == 0
+
+let reader = Concurrency.start(() => File.read_all_text(pipe))
+let writer = IO.StreamWriter(pipe)
+
+for part in ["one", "two", "three"] do
+    writer.write(part)
+    writer.flush()
+od
+
+writer.dispose()
+
+write_line("read {reader.join()}")
+
+// Writing to a FIFO whose reader has closed it throws IOException.
+let early = Concurrency.start(() is
+    let stream = File.open_read(pipe)
+    let buffer = [0ub]
+
+    stream.read(buffer, 0, 1)
+    stream.dispose()
+si)
+
+let lonely = IO.StreamWriter(pipe)
+
+lonely.write("x")
+lonely.flush()
+early.join()
+
+try
+    lonely.write("more")
+    lonely.flush()
+    write_line("no error")
+catch e: IO.IOException
+    write_line("broken pipe: IOException")
+yrt
+
+try
+    lonely.dispose()
+catch e: IO.IOException
+yrt
+
+// So does File.write_all_text, which writes more here than the pipe holds,
+// so the write is still going when the reader closes.
+let one_byte = Concurrency.start(() is
+    let stream = File.open_read(pipe)
+    let buffer = [0ub]
+
+    stream.read(buffer, 0, 1)
+    stream.dispose()
+si)
+
+let big mut = "xxxxxxxx"
+
+for _ in 0..19 do
+    big = "{big}{big}"
+od
+
+try
+    File.write_all_text(pipe, big)
+    write_line("no error")
+catch e: IO.IOException
+    write_line("broken pipe from write_all_text: IOException")
+yrt
+
+one_byte.join()
+
+File.delete(pipe)
+
+// File.open_write writes from the start and keeps what lies beyond.
+File.write_all_text("write-descriptor.txt", "hello world")
+
+let kept = File.open_write("write-descriptor.txt")
+let upper = bytes_of("HELLO")
+
+kept.write(upper, 0, upper.count)
+kept.dispose()
+
+write_line(File.read_all_text("write-descriptor.txt"))
+
+// File.create empties the file, and its stream reads and seeks.
+let created = File.create("write-descriptor.txt")
+let letters = bytes_of("abc")
+
+created.write(letters, 0, letters.count)
+
+write_line("position {created.position} length {created.length}")
+
+created.seek(1L, IO.SeekOrigin.BEGIN)
+
+let back = [0ub, 0ub]
+
+write_line("read back {created.read(back, 0, 2)} bytes: {back[0]} {back[1]}")
+
+created.dispose()
+
+write_line(File.read_all_text("write-descriptor.txt"))
+
+// An appending writer opens the file at its end.
+let appending = IO.StreamWriter("write-descriptor.txt", true)
+
+appending.write("bc")
+appending.dispose()
+
+write_line(File.read_all_text("write-descriptor.txt"))
+
+File.delete("write-descriptor.txt")
+
+// A file in a directory that is not there cannot be written.
+try
+    IO.StreamWriter("no-such-directory/file.txt")
+catch e: IO.DirectoryNotFoundException
+    write_line("missing directory")
+yrt
