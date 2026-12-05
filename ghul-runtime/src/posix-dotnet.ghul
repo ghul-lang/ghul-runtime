@@ -1,0 +1,231 @@
+@@IF.dotnet()
+
+namespace Ghul.Internal is
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+    use Access = IO.Posix.Access
+    use Descriptor = IO.Posix.Descriptor
+    use Marshal = System.Runtime.InteropServices.Marshal
+
+    // What IO.Posix answers on .NET: a descriptor over a FileStream, whose
+    // operations block a thread-pool thread each rather than changing the
+    // descriptor's flags.
+    class DOTNET_DESCRIPTORS is
+        F_GETFL: int static => 3
+        O_ACCMODE: int static => 3
+        O_RDONLY: int static => 0
+        O_WRONLY: int static => 1
+        SHUT_WR: int static => 1
+        EBADF: int static => 9
+
+        // fcntl is variadic, but F_GETFL takes no third argument, so a
+        // call with two fixed ones is correct on every platform.
+        @extern("libc", "fcntl")
+        _fcntl(fd: int, command: int) -> int static
+
+        @extern("libc", "mkfifo")
+        _mkfifo(path: string, mode: uint) -> int static
+
+        @extern("libc", "shutdown")
+        shutdown(fd: int, how: int) -> int static
+
+        wrap(number: int, owned: bool) -> Result[Descriptor, Error] static is
+            if System.OperatingSystem.is_windows() then
+                return Result.ERROR[Descriptor, Error](_on_windows())
+            fi
+
+            if number < 0 then
+                return Result.ERROR[Descriptor, Error](Error.CLOSED)
+            fi
+
+            let flags = _fcntl(number, F_GETFL)
+
+            if flags < 0 then
+                let code = Marshal.get_last_system_error()
+
+                if code == EBADF then
+                    return Result.ERROR[Descriptor, Error](Error.CLOSED)
+                fi
+
+                return Result.ERROR[Descriptor, Error](Error.OTHER(Marshal.get_p_invoke_error_message(code)))
+            fi
+
+            let access = flags & O_ACCMODE
+
+            try
+                let handle = Microsoft.Win32.SafeHandles.SafeFileHandle(word(number), owned)
+
+                return _descriptor(number, owned, handle, access != O_WRONLY, access != O_RDONLY)
+            catch e: Ghul.UnauthorizedAccessException
+                return Result.ERROR[Descriptor, Error](Error.UNSUPPORTED("descriptor {number} is a directory, which can't be read as a stream"))
+            catch e: IO.IOException
+                return Result.ERROR[Descriptor, Error](Error.OTHER(e.message))
+            yrt
+        si
+
+        open(path: string, access: Access) -> Future[Result[Descriptor, Error]] static is
+            if System.OperatingSystem.is_windows() then
+                return Result.ERROR[Descriptor, Error](_on_windows())
+            fi
+
+            if IO.Directory.exists(path) then
+                return Result.ERROR[Descriptor, Error](Error.UNSUPPORTED("{path} is a directory, which can't be read as a stream"))
+            fi
+
+            let file_access =
+                if access == Access.READ then
+                    IO.FileAccess.READ
+                elif access == Access.WRITE then
+                    IO.FileAccess.WRITE
+                else
+                    IO.FileAccess.READ_WRITE
+                fi
+
+            try
+                // Opening a FIFO waits for its other end, so it waits on a
+                // thread of its own.
+                let handle = await Concurrency.start(() => IO.File.open_handle(path, IO.FileMode.OPEN, file_access, IO.FileShare.READ_WRITE, IO.FileOptions.NONE, 0L))
+
+                return _descriptor(int(handle.dangerous_get_handle()), true, handle, access != Access.WRITE, access != Access.READ)
+            catch e: IO.FileNotFoundException
+                return Result.ERROR[Descriptor, Error](Error.NOT_FOUND(path))
+            catch e: IO.DirectoryNotFoundException
+                return Result.ERROR[Descriptor, Error](Error.NOT_FOUND(path))
+            catch e: Ghul.UnauthorizedAccessException
+                return Result.ERROR[Descriptor, Error](Error.PERMISSION_DENIED(path))
+            catch e: IO.IOException
+                return Result.ERROR[Descriptor, Error](Error.OTHER(e.message))
+            yrt
+        si
+
+        make_fifo(path: string) -> Result[unit, Error] static is
+            if System.OperatingSystem.is_windows() then
+                return Result.ERROR[unit, Error](_on_windows())
+            fi
+
+            if _mkfifo(path, 0x1B6u) == 0 then
+                return Result.OK[unit, Error](unit())
+            fi
+
+            let code = Marshal.get_last_system_error()
+
+            return Result.ERROR[unit, Error](
+                case code
+                when 2, 20 then Error.NOT_FOUND(path)
+                when 1, 13 then Error.PERMISSION_DENIED(path)
+                else Error.OTHER(Marshal.get_p_invoke_error_message(code))
+                esac
+            )
+        si
+
+        _descriptor(number: int, owned: bool, handle: Microsoft.Win32.SafeHandles.SafeFileHandle, readable: bool, writable: bool) -> Result[Descriptor, Error] static is
+            let file_access =
+                if !writable then
+                    IO.FileAccess.READ
+                elif !readable then
+                    IO.FileAccess.WRITE
+                else
+                    IO.FileAccess.READ_WRITE
+                fi
+
+            let stream = IO.FileStream(handle, file_access, 0)
+            let refused = Marshal.get_p_invoke_error_message(EBADF)
+
+            let receiver: IO.Receiver = if readable then DOTNET_PIPE_RECEIVER(stream) else REFUSING_RECEIVER(refused) fi
+            let sender: IO.Sender = if writable then DOTNET_PIPE_SENDER(stream) else REFUSING_SENDER(refused) fi
+
+            return Result.OK[Descriptor, Error](Descriptor(DOTNET_DESCRIPTOR_HANDLE(number, owned, stream, receiver, sender)))
+        si
+
+        _on_windows() -> Error static => Error.UNSUPPORTED("POSIX descriptors are not available on Windows, which has handles instead")
+    si
+
+    // A descriptor's FileStream, and its two sides.
+    class DOTNET_DESCRIPTOR_HANDLE: IO.Posix._DescriptorHandle is
+        _stream: IO.Stream
+        _closed: bool
+
+        init(number: int, owned: bool, stream: IO.Stream, receiver: IO.Receiver, sender: IO.Sender) is
+            super.init(number, owned, receiver, sender)
+            _stream = stream
+        si
+
+        end_sending() is
+            // shutdown answers ENOTSOCK on anything but a socket, which
+            // can't stop sending alone, so it is closed instead.
+            if DOTNET_DESCRIPTORS.shutdown(number, DOTNET_DESCRIPTORS.SHUT_WR) != 0 then
+                close()
+            fi
+        si
+
+        close() is
+            if _closed then
+                return
+            fi
+
+            _closed = true
+
+            if let r: DOTNET_PIPE_RECEIVER = receiver then
+                r.close()
+            fi
+
+            if let s: DOTNET_PIPE_SENDER = sender then
+                s.close()
+            fi
+
+            try
+                _stream.dispose()
+            catch e: IO.IOException
+                // Whatever was left to write has nowhere to go.
+            yrt
+        si
+    si
+
+    // The side of a descriptor it wasn't opened for: every receive answers
+    // the system's message for EBADF.
+    class REFUSING_RECEIVER: IO.Receiver is
+        _message: string
+
+        input: IO.Bytes public
+
+        init(message: string) is
+            _message = message
+            input = IO.Bytes()
+        si
+
+        receive() -> Future[Result[int, Error]] is
+            return Result.ERROR[int, Error](Error.OTHER(_message))
+        si
+
+        receive_line() -> Future[Result[string?, Error]] => STREAMS.receive_line(self, STREAMS.DEFAULT_MAX_LINE_LENGTH)
+        receive_line(max_length: int) -> Future[Result[string?, Error]] => STREAMS.receive_line(self, max_length)
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] => STREAMS.receive_bytes(self, count)
+        receive_all() -> Future[Result[string, Error]] => STREAMS.receive_all(self)
+    si
+
+    // The side of a descriptor it wasn't opened for: every send answers the
+    // system's message for EBADF.
+    class REFUSING_SENDER: IO.Sender is
+        _message: string
+
+        output: IO.Bytes public
+
+        init(message: string) is
+            _message = message
+            output = IO.Bytes()
+        si
+
+        flush() -> Future[Result[unit, Error]] is
+            return Result.ERROR[unit, Error](Error.OTHER(_message))
+        si
+
+        send(text: string) -> Future[Result[unit, Error]] => STREAMS.send(self, text)
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] => STREAMS.send(self, bytes)
+        send_line(text: string) -> Future[Result[unit, Error]] => STREAMS.send_line(self, text)
+
+        close_sending() -> Future[Result[unit, Error]] => flush()
+    si
+si

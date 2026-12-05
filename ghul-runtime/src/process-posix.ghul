@@ -9,12 +9,22 @@ namespace Ghul.Internal is
 
     use Error = IO.Error
 
-    // The C library's calls the process streams need beyond POSIX_IO's.
-    class POSIX_PIPES is
+    // The C library's calls the streams need beyond POSIX_IO's.
+    class POSIX_STREAMS is
         EPIPE: int static => 32
+        PIPE_BUF: int static => 4096
+        MSG_DONTWAIT: int static => 0x40
 
         @extern("libc", "writev", errno = -1)
         writev(fd: int, vector: IOVEC ref, count: int) -> Result[long, int] static
+
+        // The failure errno `code` reports on a stream as an IO.Error.
+        failure(code: int) -> Error static =>
+            case code
+            when 125 then Error.CLOSED
+            when 32, 104, 108 then Error.BROKEN
+            else Error.OTHER(Ghul.Interop.error_text(code))
+            esac
     si
 
     @layout("c")
@@ -28,34 +38,87 @@ namespace Ghul.Internal is
         si
     si
 
-    // One end of a non-blocking pipe. Each operation is tried at once, and
-    // where the pipe is not ready, tried again once the reactor says it is.
-    // Operations answer an errno on failure.
-    class PIPE_END: DESCRIPTOR is
+    // How a STREAM_END reads and writes its descriptor without blocking
+    // the thread. NON_BLOCKING: the descriptor is non-blocking and its open
+    // file description is this program's alone, so each call is tried at
+    // once, and again once the reactor says it is ready. SOCKET: each call
+    // passes MSG_DONTWAIT, so no flag changes. READY_FIRST: the description
+    // is shared and blocking, so each call waits for the reactor first, and
+    // a write is at most PIPE_BUF bytes; neither blocks unless another
+    // process takes the data or the room in between. BLOCKING: a regular
+    // file or a block device, always ready, so each call completes on the
+    // calling thread.
+    enum STREAM_MODE is
+        NON_BLOCKING,
+        SOCKET,
+        READY_FIRST,
+        BLOCKING
+    si
+
+    // One end of a stream: a pipe, a FIFO, a terminal, a socket or a file.
+    // Operations answer an errno on failure, EBADF for a direction the
+    // descriptor wasn't opened for.
+    class STREAM_END: DESCRIPTOR is
+        _mode: STREAM_MODE
+        _readable: bool
+        _writable: bool
+        _await_writer: bool
+
+        // Whether this is a socket, which can stop sending alone.
+        is_socket: bool => _mode == STREAM_MODE.SOCKET
+
+        // A non-blocking pipe end of this program's own.
         init(fd: int) is
-            super.init(fd)
+            self.init(fd, true, -1, STREAM_MODE.NON_BLOCKING, true, true, false)
+        si
+
+        // `await_writer` is for a FIFO opened for reading: until a writer
+        // opens it, a read answers the end, so the first read waits for
+        // the reactor whatever the mode.
+        init(fd: int, owned: bool, also_close: int, mode: STREAM_MODE, readable: bool, writable: bool, await_writer: bool) is
+            super.init(fd, owned, also_close)
+            _mode = mode
+            _readable = readable
+            _writable = writable
+            _await_writer = await_writer
         si
 
         // Reads into `buffer`, answering how many bytes arrived: 0 once the
         // other end is closed.
         read(buffer: ARRAY[ubyte]) -> Future[Result[int, int]] is
+            if !_readable then
+                return Result.ERROR[int, int](POSIX_IO.EBADF)
+            fi
+
+            let wait_first mut = _await_writer \/ _mode == STREAM_MODE.READY_FIRST
+
             do
                 if closed then
                     return Result.ERROR[int, int](POSIX_IO.ECANCELED)
                 fi
 
-                let got = POSIX_IO.read(fd, buffer, word(buffer.count))
+                if wait_first then
+                    let failure = await REACTOR.ready(self, POSIX_IO.POLLIN)
+
+                    if failure != 0 then
+                        return Result.ERROR[int, int](failure)
+                    fi
+
+                    _await_writer = false
+
+                    if closed then
+                        return Result.ERROR[int, int](POSIX_IO.ECANCELED)
+                    fi
+                fi
+
+                let got = _read_once(buffer)
 
                 if let failed: Result.ERROR[long, int] = got then
-                    if failed.error == POSIX_IO.EAGAIN \/ failed.error == POSIX_IO.EINTR then
-                        let failure = await REACTOR.ready(self, POSIX_IO.POLLIN)
-
-                        if failure != 0 then
-                            return Result.ERROR[int, int](failure)
-                        fi
-                    else
+                    if failed.error != POSIX_IO.EAGAIN /\ failed.error != POSIX_IO.EINTR then
                         return Result.ERROR[int, int](failed.error)
                     fi
+
+                    wait_first = failed.error == POSIX_IO.EAGAIN \/ _mode == STREAM_MODE.READY_FIRST
                 else
                     return Result.OK[int, int](int(got!))
                 fi
@@ -65,51 +128,100 @@ namespace Ghul.Internal is
         // Writes `count` of `bytes` from `index`, answering how many were
         // written before a failure, if one stopped it, and the failure.
         write(bytes: ARRAY[ubyte], index: int, count: int) -> Future[(sent: int, failure: int)] is
+            if !_writable then
+                return (0, POSIX_IO.EBADF)
+            fi
+
             let sent mut = 0
+            let wait_first mut = _mode == STREAM_MODE.READY_FIRST
 
             while sent < count do
                 if closed then
                     return (sent, POSIX_IO.ECANCELED)
                 fi
 
-                let vector mut = IOVEC(elements(bytes) + word(index + sent), word(count - sent))
-                let result = POSIX_PIPES.writev(fd, vector ref, 1)
+                if wait_first then
+                    let failure = await REACTOR.ready(self, POSIX_IO.POLLOUT)
+
+                    if failure != 0 then
+                        return (sent, failure)
+                    fi
+
+                    if closed then
+                        return (sent, POSIX_IO.ECANCELED)
+                    fi
+                fi
+
+                let piece =
+                    if _mode == STREAM_MODE.READY_FIRST /\ count - sent > POSIX_STREAMS.PIPE_BUF then
+                        POSIX_STREAMS.PIPE_BUF
+                    else
+                        count - sent
+                    fi
+
+                let result = _write_once(bytes, index + sent, piece)
 
                 if let failed: Result.ERROR[long, int] = result then
-                    if failed.error == POSIX_IO.EAGAIN \/ failed.error == POSIX_IO.EINTR then
-                        let failure = await REACTOR.ready(self, POSIX_IO.POLLOUT)
-
-                        if failure != 0 then
-                            return (sent, failure)
-                        fi
-                    else
+                    if failed.error != POSIX_IO.EAGAIN /\ failed.error != POSIX_IO.EINTR then
                         return (sent, failed.error)
                     fi
+
+                    wait_first = failed.error == POSIX_IO.EAGAIN \/ _mode == STREAM_MODE.READY_FIRST
                 else
                     sent = sent + int(result!)
+                    wait_first = _mode == STREAM_MODE.READY_FIRST
                 fi
             od
 
             return (sent, 0)
         si
+
+        _read_once(buffer: ARRAY[ubyte]) -> Result[long, int] is
+            if _mode == STREAM_MODE.SOCKET then
+                let got = POSIX_NET.recv(fd, elements(buffer), word(buffer.count), POSIX_STREAMS.MSG_DONTWAIT)
+
+                if let failed: Result.ERROR[word, int] = got then
+                    return Result.ERROR[long, int](failed.error)
+                fi
+
+                return Result.OK[long, int](long(got!))
+            fi
+
+            return POSIX_IO.read(fd, buffer, word(buffer.count))
+        si
+
+        _write_once(bytes: ARRAY[ubyte], index: int, count: int) -> Result[long, int] is
+            if _mode == STREAM_MODE.SOCKET then
+                let result = POSIX_NET.send(fd, elements(bytes) + word(index), word(count), POSIX_STREAMS.MSG_DONTWAIT | POSIX_NET.MSG_NOSIGNAL)
+
+                if let failed: Result.ERROR[word, int] = result then
+                    return Result.ERROR[long, int](failed.error)
+                fi
+
+                return Result.OK[long, int](long(result!))
+            fi
+
+            let vector mut = IOVEC(elements(bytes) + word(index), word(count))
+            return POSIX_STREAMS.writev(fd, vector ref, 1)
+        si
     si
 
-    // The reading end of a pipe from a started program.
-    class POSIX_PIPE_RECEIVER: IO.Receiver is
-        _pipe: PIPE_END
+    // The receiving side of a stream end.
+    class POSIX_STREAM_RECEIVER: IO.Receiver is
+        _end: STREAM_END
         _buffer: ARRAY[ubyte]
         _receiving: bool
 
         input: IO.Bytes public
 
-        init(pipe: PIPE_END) is
-            _pipe = pipe
+        init(end: STREAM_END) is
+            _end = end
             _buffer = LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
             input = IO.Bytes()
         si
 
         receive() -> Future[Result[int, Error]] is
-            if _pipe.closed then
+            if _end.closed then
                 return Result.ERROR[int, Error](Error.CLOSED)
             fi
 
@@ -120,14 +232,14 @@ namespace Ghul.Internal is
             _receiving = true
 
             try
-                let got = await _pipe.read(_buffer)
+                let got = await _end.read(_buffer)
 
                 if let failed: Result.ERROR[int, int] = got then
-                    if failed.error == POSIX_IO.ECANCELED \/ _pipe.closed then
+                    if _end.closed then
                         return Result.ERROR[int, Error](Error.CLOSED)
                     fi
 
-                    return Result.ERROR[int, Error](Error.OTHER(Ghul.Interop.error_text(failed.error)))
+                    return Result.ERROR[int, Error](POSIX_STREAMS.failure(failed.error))
                 fi
 
                 let count = got!
@@ -146,24 +258,24 @@ namespace Ghul.Internal is
         receive_all() -> Future[Result[string, Error]] => STREAMS.receive_all(self)
 
         close() is
-            _pipe.close()
+            _end.close()
         si
     si
 
-    // The writing end of the pipe to a started program's standard input.
-    class POSIX_PIPE_SENDER: IO.Sender is
-        _pipe: PIPE_END
+    // The sending side of a stream end.
+    class POSIX_STREAM_SENDER: IO.Sender is
+        _end: STREAM_END
         _sending: bool
 
         output: IO.Bytes public
 
-        init(pipe: PIPE_END) is
-            _pipe = pipe
+        init(end: STREAM_END) is
+            _end = end
             output = IO.Bytes()
         si
 
         flush() -> Future[Result[unit, Error]] is
-            if _pipe.closed then
+            if _end.closed then
                 return Result.ERROR[unit, Error](Error.CLOSED)
             fi
 
@@ -176,7 +288,7 @@ namespace Ghul.Internal is
             let bytes = output.take(output.count)
 
             try
-                let (sent, failure) = await _pipe.write(bytes, 0, bytes.count)
+                let (sent, failure) = await _end.write(bytes, 0, bytes.count)
 
                 if failure == 0 then
                     return Result.OK[unit, Error](unit())
@@ -188,13 +300,11 @@ namespace Ghul.Internal is
                 output.put(bytes, sent, bytes.count - sent)
                 output.put(added)
 
-                if failure == POSIX_IO.ECANCELED \/ _pipe.closed then
+                if _end.closed then
                     return Result.ERROR[unit, Error](Error.CLOSED)
-                elif failure == POSIX_PIPES.EPIPE then
-                    return Result.ERROR[unit, Error](Error.BROKEN)
                 fi
 
-                return Result.ERROR[unit, Error](Error.OTHER(Ghul.Interop.error_text(failure)))
+                return Result.ERROR[unit, Error](POSIX_STREAMS.failure(failure))
             finally
                 _sending = false
             yrt
@@ -217,7 +327,7 @@ namespace Ghul.Internal is
         si
 
         close() is
-            _pipe.close()
+            _end.close()
         si
     si
 si
@@ -310,15 +420,15 @@ namespace Ghul.Internal is
         si
 
         release() is
-            if let pipe = cast POSIX_PIPE_SENDER?(input) then
+            if let pipe = cast POSIX_STREAM_SENDER?(input) then
                 pipe.close()
             fi
 
-            if let pipe = cast POSIX_PIPE_RECEIVER?(output) then
+            if let pipe = cast POSIX_STREAM_RECEIVER?(output) then
                 pipe.close()
             fi
 
-            if let pipe = cast POSIX_PIPE_RECEIVER?(error) then
+            if let pipe = cast POSIX_STREAM_RECEIVER?(error) then
                 pipe.close()
             fi
 
@@ -358,11 +468,7 @@ namespace Ghul.Internal is
         SETSIGDEF: short static => 4s
         SETSIGMASK: short static => 8s
 
-        O_RDONLY: int static => 0
-        O_WRONLY: int static => 1
-        F_SETFL: int static => 4
         SIGPIPE: int static => 13
-        SIG_IGN: word static => 1w
 
         ENOENT: int static => 2
         EACCES: int static => 13
@@ -413,12 +519,6 @@ namespace Ghul.Internal is
 
         @extern("libc", "posix_spawnp")
         spawn(pid: int ref, program: string, actions: ARRAY[ubyte], attributes: ARRAY[ubyte], arguments: word, environment: word) -> int static
-
-        @extern("libc", "fcntl", variadic = 2, errno = -1)
-        set_file_flags(fd: int, command: int, flags: int) -> Result[int, int] static
-
-        @extern("libc", "signal")
-        signal(signal: int, handler: word) -> word static
 
         @extern("libc", "getpid")
         getpid() -> int static
@@ -537,9 +637,9 @@ namespace Ghul.Internal is
             let handle = POSIX_CHILD_HANDLE(
                 pid,
                 DESCRIPTOR(int(opened!)),
-                if let end = input then POSIX_PIPE_SENDER(end) else NO_SENDER() fi,
-                if let end = output then POSIX_PIPE_RECEIVER(end) else NO_RECEIVER() fi,
-                if let end = error then POSIX_PIPE_RECEIVER(end) else NO_RECEIVER() fi
+                if let end = input then POSIX_STREAM_SENDER(end) else NO_SENDER() fi,
+                if let end = output then POSIX_STREAM_RECEIVER(end) else NO_RECEIVER() fi,
+                if let end = error then POSIX_STREAM_RECEIVER(end) else NO_RECEIVER() fi
             )
 
             return Result.OK[Child, Error](Child(handle))
@@ -547,11 +647,11 @@ namespace Ghul.Internal is
 
         // Sets up standard stream `fd` of the child as `stream` says,
         // answering this program's end of the pipe where it is piped.
-        _connect(actions: ARRAY[ubyte], stream: Stream, fd: int, ours: LIST[int], theirs: LIST[int]) -> PIPE_END? static is
+        _connect(actions: ARRAY[ubyte], stream: Stream, fd: int, ours: LIST[int], theirs: LIST[int]) -> STREAM_END? static is
             if stream == Stream.SHARED then
                 return null
             elif stream == Stream.NOTHING then
-                POSIX_SPAWN.add_open(actions, fd, "/dev/null", if fd == 0 then POSIX_SPAWN.O_RDONLY else POSIX_SPAWN.O_WRONLY fi, 0u)
+                POSIX_SPAWN.add_open(actions, fd, "/dev/null", if fd == 0 then POSIX_IO.O_RDONLY else POSIX_IO.O_WRONLY fi, 0u)
                 return null
             fi
 
@@ -563,13 +663,13 @@ namespace Ghul.Internal is
             // the other.
             let (mine, child) = if fd == 0 then (ends.write, ends.read) else (ends.read, ends.write) fi
 
-            POSIX_SPAWN.set_file_flags(mine, POSIX_SPAWN.F_SETFL, POSIX_IO.O_NONBLOCK)!
+            POSIX_IO.fcntl(mine, POSIX_IO.F_SETFL, POSIX_IO.O_NONBLOCK)!
             POSIX_SPAWN.add_dup2(actions, child, fd)
 
             ours.add(mine)
             theirs.add(child)
 
-            return PIPE_END(mine)
+            return STREAM_END(mine)
         si
 
         // The environment the child inherits: this program's, with the
@@ -648,7 +748,7 @@ namespace Ghul.Internal is
                 else
                     let _ = POSIX_IO.close(int(probed!))
                     _pidfds = 1
-                    POSIX_SPAWN.signal(POSIX_SPAWN.SIGPIPE, POSIX_SPAWN.SIG_IGN)
+                    POSIX_IO.ignore_broken_pipes()
                 fi
             fi
 

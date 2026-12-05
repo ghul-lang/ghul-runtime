@@ -1,0 +1,271 @@
+/// POSIX descriptors read and written asynchronously: pipes, FIFOs,
+/// terminals, sockets and files, through the same `IO.Receiver` and
+/// `IO.Sender` traits as a network connection or a started program's
+/// streams. Available on llvm, and on .NET under Linux and macOS; on
+/// Windows, in a browser and under Node, each function here answers
+/// `IO.Error.UNSUPPORTED`.
+namespace IO.Posix is
+    use Concurrency.Future
+    use Ghul.Result
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Error = IO.Error
+
+    /// How a descriptor opened by path is used.
+    enum Access is
+        /// Only read from.
+        READ,
+
+        /// Only written to.
+        WRITE,
+
+        /// Both read from and written to.
+        READ_WRITE
+    si
+
+    // What a target holds for a descriptor: its streams, and how to stop
+    // sending and let it go. Each target that has descriptors subclasses
+    // it. The leading underscore keeps the type to this library.
+    class _DescriptorHandle abstract is
+        number: int public
+        owned: bool public
+        receiver: IO.Receiver public
+        sender: IO.Sender public
+
+        init(number: int, owned: bool, receiver: IO.Receiver, sender: IO.Sender) is
+            self.number = number
+            self.owned = owned
+            self.receiver = receiver
+            self.sender = sender
+        si
+
+        // Stops sending: a socket's sending direction is shut down, and
+        // anything else is closed. Each subclass overrides it; these bodies
+        // are only what a build with no subclass calls.
+        end_sending() is
+        si
+
+        // Lets the descriptor go, closing it where it is owned.
+        close() is
+        si
+    si
+
+    /// An open POSIX descriptor, read through `IO.Receiver` and written
+    /// through `IO.Sender` without blocking the thread: a pipe, a FIFO, a
+    /// terminal, a socket, or a regular file. Each operation on a regular
+    /// file or a block device completes on the calling thread, since
+    /// neither can tell when it is ready; use `IO.File` for files.
+    ///
+    /// The flags of a descriptor this program didn't open are never
+    /// changed, since they are shared with every process that has it. A
+    /// pipe, FIFO or terminal is reopened through `/proc/self/fd` to get
+    /// a non-blocking description of this program's own, and a socket is
+    /// read and written with `MSG_DONTWAIT`. Where the reopen fails, each
+    /// operation waits until the descriptor is ready and then makes one
+    /// call, which can block the thread only if another process sharing
+    /// the descriptor takes the data, or the room, in between.
+    ///
+    /// Disposing of an owned descriptor closes it; disposing of a borrowed
+    /// one leaves it open with its flags as they were, and an operation
+    /// still waiting on it answers `IO.Error.CLOSED`. Two descriptors made
+    /// from one number each have their own buffer, so what one reads the
+    /// other doesn't see.
+    class Descriptor: IO.Receiver, IO.Sender, Ghul.Disposable is
+        _handle: _DescriptorHandle
+        _sending_closed: bool
+        _disposed: bool
+
+        /// The descriptor's number, for passing to C. It stays this
+        /// descriptor's until it is disposed of. Where the descriptor was
+        /// reopened, this is still the number it was made from.
+        number: int => _handle.number
+
+        /// Whether disposing of it closes the descriptor.
+        owned: bool => _handle.owned
+
+        /// What has been received and not yet taken.
+        input: IO.Bytes => _handle.receiver.input
+
+        /// What has been put to send and not yet sent.
+        output: IO.Bytes => _handle.sender.output
+
+        /// A descriptor, from what a target holds for it. Only the library
+        /// can name the handle type, so code outside it gets a descriptor
+        /// from `open`, `adopt`, `borrow` or a standard stream.
+        ///
+        /// - handle: what the target holds for the descriptor
+        init(handle: _DescriptorHandle) is
+            _handle = handle
+        si
+
+        /// Receives what has arrived into `input`, waiting for something if
+        /// nothing has, and answers how many bytes arrived: 0 at the end.
+        receive() -> Future[Result[int, Error]] => _handle.receiver.receive()
+
+        /// Receives the next line, without its line break, or null at the
+        /// end. A line longer than 1 MiB answers `IO.Error.LINE_TOO_LONG`.
+        receive_line() -> Future[Result[string?, Error]] => _handle.receiver.receive_line()
+
+        /// Receives the next line, without its line break, or null at the
+        /// end.
+        ///
+        /// - max_length: the longest line to accept, in bytes; a longer one
+        ///   answers `IO.Error.LINE_TOO_LONG`
+        receive_line(max_length: int) -> Future[Result[string?, Error]] => _handle.receiver.receive_line(max_length)
+
+        /// Receives exactly `count` bytes, or null if the end comes first.
+        ///
+        /// - count: how many bytes to receive
+        receive_bytes(count: int) -> Future[Result[ARRAY[ubyte]?, Error]] => _handle.receiver.receive_bytes(count)
+
+        /// Receives everything up to the end, as text.
+        receive_all() -> Future[Result[string, Error]] => _handle.receiver.receive_all()
+
+        /// Sends everything in `output`.
+        flush() -> Future[Result[unit, Error]] is
+            if _sending_closed then
+                return Result.ERROR[unit, Error](Error.CLOSED)
+            fi
+
+            return await _handle.sender.flush()
+        si
+
+        /// Sends `text`, as UTF-8.
+        ///
+        /// - text: what to send
+        send(text: string) -> Future[Result[unit, Error]] => Ghul.Internal.STREAMS.send(self, text)
+
+        /// Sends `bytes`.
+        ///
+        /// - bytes: what to send
+        send(bytes: ARRAY[ubyte]) -> Future[Result[unit, Error]] => Ghul.Internal.STREAMS.send(self, bytes)
+
+        /// Sends `text`, as UTF-8, and a line feed.
+        ///
+        /// - text: what to send
+        send_line(text: string) -> Future[Result[unit, Error]] => Ghul.Internal.STREAMS.send_line(self, text)
+
+        /// Sends what is in `output`, then stops sending. A socket stops
+        /// sending alone and can still receive; anything else is closed,
+        /// so that a reader sees its end, unless it is borrowed, when only
+        /// this descriptor stops. A send afterwards answers
+        /// `IO.Error.CLOSED`.
+        close_sending() -> Future[Result[unit, Error]] is
+            let flushed = await flush()
+
+            if let failed: Result.ERROR[unit, Error] = flushed then
+                return flushed
+            fi
+
+            _sending_closed = true
+            _handle.end_sending()
+
+            return Result.OK[unit, Error](unit())
+        si
+
+        /// Closes the descriptor where it is owned, and in any case ends
+        /// this descriptor's use of it. Disposing of it a second time does
+        /// nothing.
+        dispose() is
+            if _disposed then
+                return
+            fi
+
+            _disposed = true
+            _handle.close()
+        si
+    si
+
+    /// Opens `path`, which is usually a FIFO, for `access`. Opening a FIFO
+    /// for writing waits until something has it open for reading, trying
+    /// again on the event loop every 10 ms at first and every 200 ms at
+    /// most. A file is opened as it is: neither created nor emptied. The
+    /// descriptor is owned. A path that doesn't exist answers
+    /// `IO.Error.NOT_FOUND`, a directory or a socket
+    /// `IO.Error.UNSUPPORTED`.
+    ///
+    /// - path: what to open
+    /// - access: whether to read, write or both
+    @IF.llvm()
+    open(path: string, access: Access) -> Future[Result[Descriptor, Error]] => Ghul.Internal.POSIX_DESCRIPTORS.open(path, access)
+
+    /// Opens `path`, which is usually a FIFO, for `access`. Opening a FIFO
+    /// for writing waits until something has it open for reading. A file
+    /// is opened as it is: neither created nor emptied. The descriptor is
+    /// owned. A path that doesn't exist answers `IO.Error.NOT_FOUND`, a
+    /// directory `IO.Error.UNSUPPORTED`.
+    ///
+    /// - path: what to open
+    /// - access: whether to read, write or both
+    @IF.dotnet()
+    open(path: string, access: Access) -> Future[Result[Descriptor, Error]] => Ghul.Internal.DOTNET_DESCRIPTORS.open(path, access)
+
+    /// Answers `IO.Error.UNSUPPORTED`: descriptors are not available on
+    /// wasm yet.
+    ///
+    /// - path: what to open
+    /// - access: whether to read, write or both
+    @IF.wasm()
+    open(path: string, access: Access) -> Future[Result[Descriptor, Error]] is
+        return Result.ERROR[Descriptor, Error](_unsupported())
+    si
+
+    /// Takes `number`, which the caller opened, from C say, and closes it
+    /// when the descriptor is disposed of. A number that isn't open
+    /// answers `IO.Error.CLOSED`, a directory `IO.Error.UNSUPPORTED`.
+    ///
+    /// - number: the descriptor to take
+    adopt(number: int) -> Result[Descriptor, Error] => _wrap(number, true)
+
+    /// Uses `number`, which stays the caller's, and leaves it open when
+    /// the descriptor is disposed of. A number that isn't open answers
+    /// `IO.Error.CLOSED`, a directory `IO.Error.UNSUPPORTED`.
+    ///
+    /// - number: the descriptor to use
+    borrow(number: int) -> Result[Descriptor, Error] => _wrap(number, false)
+
+    /// This program's standard input, borrowed.
+    standard_input() -> Result[Descriptor, Error] => _wrap(0, false)
+
+    /// This program's standard output, borrowed. Text written through
+    /// `IO.Std` may be held back in a buffer, so flush `IO.Std.out` before
+    /// mixing the two.
+    standard_output() -> Result[Descriptor, Error] => _wrap(1, false)
+
+    /// This program's standard error, borrowed.
+    standard_error() -> Result[Descriptor, Error] => _wrap(2, false)
+
+    /// Makes a FIFO, a named pipe, at `path`, which `open` can then open
+    /// from either end. It can be read and written by anyone the process's
+    /// umask allows. A path that already exists answers `IO.Error.OTHER`.
+    ///
+    /// - path: where to make it
+    @IF.llvm()
+    make_fifo(path: string) -> Result[unit, Error] => Ghul.Internal.POSIX_DESCRIPTORS.make_fifo(path)
+
+    /// Makes a FIFO, a named pipe, at `path`, which `open` can then open
+    /// from either end. It can be read and written by anyone the process's
+    /// umask allows. A path that already exists answers `IO.Error.OTHER`.
+    ///
+    /// - path: where to make it
+    @IF.dotnet()
+    make_fifo(path: string) -> Result[unit, Error] => Ghul.Internal.DOTNET_DESCRIPTORS.make_fifo(path)
+
+    /// Answers `IO.Error.UNSUPPORTED`: descriptors are not available on
+    /// wasm yet.
+    ///
+    /// - path: where to make it
+    @IF.wasm()
+    make_fifo(path: string) -> Result[unit, Error] => Result.ERROR[unit, Error](_unsupported())
+
+    @IF.llvm()
+    _wrap(number: int, owned: bool) -> Result[Descriptor, Error] => Ghul.Internal.POSIX_DESCRIPTORS.wrap(number, owned)
+
+    @IF.dotnet()
+    _wrap(number: int, owned: bool) -> Result[Descriptor, Error] => Ghul.Internal.DOTNET_DESCRIPTORS.wrap(number, owned)
+
+    @IF.wasm()
+    _wrap(number: int, owned: bool) -> Result[Descriptor, Error] => Result.ERROR[Descriptor, Error](_unsupported())
+
+    _unsupported() -> Error => Error.UNSUPPORTED("POSIX descriptors are not available on this target yet")
+si

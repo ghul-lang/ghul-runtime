@@ -599,12 +599,16 @@ namespace Ghul.Internal is
         si
     si
 
-    // The reading end of a pipe from a started program.
+    // The reading end of a pipe from a started program, or a descriptor's
+    // receiving side. A read blocks a thread-pool thread, which closing the
+    // stream can't always interrupt, so a receive that is waiting answers
+    // CLOSED as soon as close is called, and the read is left to finish.
     class DOTNET_PIPE_RECEIVER: IO.Receiver is
         _stream: IO.Stream
         _buffer: ARRAY[ubyte]
         _receiving: bool
         _closed: bool
+        _waiting: Concurrency.Completer[Result[int, Error]]?
 
         input: IO.Bytes public
 
@@ -625,28 +629,40 @@ namespace Ghul.Internal is
 
             _receiving = true
 
+            try
+                let first = Concurrency.Completer[Result[int, Error]]()
+                _waiting = first
+
+                Concurrency.detach(_read(first))
+
+                let got = await first.task
+
+                if _closed then
+                    return Result.ERROR[int, Error](Error.CLOSED)
+                fi
+
+                if got? then
+                    input.put(_buffer, 0, got!)
+                fi
+
+                return got
+            finally
+                _waiting = null
+                _receiving = false
+            yrt
+        si
+
+        _read(first: Concurrency.Completer[Result[int, Error]]) -> Future is
             let wait = WAIT.start(_ is si)
 
             try
                 let got = await _stream.read_async(System.Memory[ubyte](_buffer, 0, _buffer.count), wait.token)
 
-                if _closed then
-                    return Result.ERROR[int, Error](Error.CLOSED)
-                fi
-
-                input.put(_buffer, 0, got)
-
-                return Result.OK[int, Error](got)
+                first.try_set_result(Result.OK[int, Error](got))
             catch e: Ghul.ObjectDisposedException
-                return Result.ERROR[int, Error](Error.CLOSED)
+                first.try_set_result(Result.ERROR[int, Error](Error.CLOSED))
             catch e: IO.IOException
-                if _closed then
-                    return Result.ERROR[int, Error](Error.CLOSED)
-                fi
-
-                return Result.ERROR[int, Error](Error.OTHER(e.message))
-            finally
-                _receiving = false
+                first.try_set_result(Result.ERROR[int, Error](if _closed then Error.CLOSED else Error.OTHER(e.message) fi))
             yrt
         si
 
@@ -661,7 +677,16 @@ namespace Ghul.Internal is
             fi
 
             _closed = true
-            _stream.dispose()
+
+            if let waiting = _waiting then
+                waiting.try_set_result(Result.ERROR[int, Error](Error.CLOSED))
+            fi
+
+            try
+                _stream.dispose()
+            catch e: IO.IOException
+                // Nothing more will be read; the stream is closed regardless.
+            yrt
         si
     si
 
