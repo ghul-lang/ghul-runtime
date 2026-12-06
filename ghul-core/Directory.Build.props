@@ -2,6 +2,9 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <NoWarn>NU1507</NoWarn>
+    <!-- The .NET comparison tests compile core sources, which declare into
+         Ghul, into a program that references the runtime. -->
+    <GhulNoWarn>reserved-namespace</GhulNoWarn>
   </PropertyGroup>
 
   <ItemGroup>
