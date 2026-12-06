@@ -1,0 +1,57 @@
+// The rules a path is taken apart and put together by, Linux's and
+// Windows's, each checked on whatever machine the test runs on.
+use IO.Std.write_line
+use Ghul.Internal.PATH_RULES
+
+show(label: string, value: object?) is
+    write_line("{label}: {if value? then "[{value}]" else "null" fi}")
+si
+
+check(rules: PATH_RULES, current: string, paths: string[]) is
+    for path in paths do
+        write_line("-- {path}")
+        show("rooted", rules.is_rooted(path))
+        show("root", rules.root_length(path))
+        show("name", rules.name_of(path))
+        show("directory", rules.directory_name(path))
+        show("full", rules.full_path(path, current))
+    od
+si
+
+let linux = PATH_RULES(false)
+let windows = PATH_RULES(true)
+
+write_line("== linux")
+check(linux, "/home/user", ["/", "/a/b.txt", "a/b", "./a/../c/", "//a//b", "a\\b"])
+show("combine", linux.combine("/a", "b"))
+show("combine rooted", linux.combine("/a", "/b"))
+show("combine trailing", linux.combine("/a/", "b"))
+show("relative", linux.relative_path("/a/b", "/a/c/d", "/"))
+show("relative same", linux.relative_path("/a", "/a/", "/"))
+show("trimmed", linux.trimmed("/a/b/"))
+show("trimmed root", linux.trimmed("/"))
+show("child prefix", linux.child_prefix("/a"))
+show("child prefix root", linux.child_prefix("/"))
+show("separator", linux.separator)
+show("list separator", linux.list_separator)
+
+write_line("== windows")
+check(windows, "C:\\Users\\me", [
+    "C:\\", "C:\\a\\b.txt", "C:/a/b", "c:\\a\\..\\b\\", "C:x\\y", "D:x", "\\top", "a\\b", "a/b",
+    "\\\\server\\share", "\\\\server\\share\\dir\\f.txt", "C:\\a\\.\\b\\\\c"
+])
+show("combine", windows.combine("C:\\a", "b"))
+show("combine drive", windows.combine("C:", "b"))
+show("combine rooted", windows.combine("C:\\a", "D:\\b"))
+show("combine slash", windows.combine("C:\\a/", "b"))
+show("relative", windows.relative_path("C:\\a\\b", "c:\\A\\c\\d", "C:\\"))
+show("relative other drive", windows.relative_path("C:\\a", "D:\\b", "C:\\"))
+show("trimmed", windows.trimmed("C:\\a\\"))
+show("trimmed root", windows.trimmed("C:\\"))
+show("child prefix", windows.child_prefix("C:\\a"))
+show("child prefix root", windows.child_prefix("C:\\"))
+show("separator", windows.separator)
+show("list separator", windows.list_separator)
+
+write_line("== host")
+show("host is windows", PATH_RULES.host.is_windows)
