@@ -1,0 +1,23 @@
+// single and double order and compare NaN as .NET's CompareTo and Equals
+// do: NaN is equal to itself and orders before every number, so min and
+// max don't depend on where a NaN sits. The expected output is .NET's.
+use default
+
+cmp[T: Ghul.Comparable[T]](a: T, b: T) -> int => a <> b
+eq[T: Ghul.Equatable[T]](a: T, b: T) -> bool => a =~ b
+
+entry() is
+    let nan = 0.0 / 0.0
+    let nans = 0.0s / 0.0s
+    let inf = 1.0 / 0.0
+
+    write_line("min {[1.0, nan, 2.0] |> min()} {[nan, 1.0, 2.0] |> min()} {[1.0, 2.0, nan] |> min()}")
+    write_line("max {[1.0, nan, 2.0] |> max()} {[nan, 1.0, 2.0] |> max()} {[1.0, 2.0, nan] |> max()}")
+    write_line("single min {[1.0s, nans, 2.0s] |> min()} max {[nans, 1.0s, 2.0s] |> max()}")
+    write_line("cmp {cmp(nan, 1.0)} {cmp(1.0, nan)} {cmp(nan, nan)} {cmp(nan, -inf)} {cmp(inf, nan)}")
+    write_line("cmp {cmp(1.0, 2.0)} {cmp(2.0, 1.0)} {cmp(1.0, 1.0)} {cmp(0.0, -0.0)}")
+    write_line("single cmp {cmp(nans, 1.0s)} {cmp(1.0s, nans)} {cmp(nans, nans)} {cmp(-1.0s, 1.0s)}")
+    write_line("eq {eq(nan, 1.0)} {eq(1.0, nan)} {eq(nan, nan)} {eq(1.0, 1.0)} {eq(0.0, -0.0)}")
+    write_line("single eq {eq(nans, 1.0s)} {eq(nans, nans)} {eq(0.0s, -0.0s)}")
+    write_line("=~ {nan =~ 1.0} {nan =~ nan} {nans =~ 1.0s} {nans =~ nans} {0.0 =~ -0.0}")
+si

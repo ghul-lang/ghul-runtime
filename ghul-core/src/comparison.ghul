@@ -17,8 +17,9 @@ namespace Ghul is
     // operators reach them the same way on both targets. Each `<>` names
     // the global intrinsic explicitly, since inside the block the member
     // being declared would otherwise be found first. Floating-point `=~`
-    // goes through `<>`, which treats two NaNs as equal, as .NET's Equals
-    // does.
+    // and `<>` treat NaN as .NET's Equals and CompareTo do: equal to
+    // itself and ordered before every number. The intrinsic `<>` answers
+    // zero for any comparison with NaN, so they are written out.
 
     impl Equatable[byte] for byte is
         =~(other: byte) -> bool pure => self == other;
@@ -117,19 +118,33 @@ namespace Ghul is
     si
 
     impl Equatable[single] for single is
-        =~(other: single) -> bool pure => Ghul.Intrinsics.`<>(self, other) == 0;
+        =~(other: single) -> bool pure => self == other \/ (self != self /\ other != other);
     si
 
     impl Comparable[single] for single is
-        <>(other: single) -> int pure => Ghul.Intrinsics.`<>(self, other);
+        <>(other: single) -> int pure =>
+            if self < other then -1
+            elif self > other then 1
+            elif self == other then 0
+            elif self == self then 1
+            elif other == other then -1
+            else 0
+            fi;
     si
 
     impl Equatable[double] for double is
-        =~(other: double) -> bool pure => Ghul.Intrinsics.`<>(self, other) == 0;
+        =~(other: double) -> bool pure => self == other \/ (self != self /\ other != other);
     si
 
     impl Comparable[double] for double is
-        <>(other: double) -> int pure => Ghul.Intrinsics.`<>(self, other);
+        <>(other: double) -> int pure =>
+            if self < other then -1
+            elif self > other then 1
+            elif self == other then 0
+            elif self == self then 1
+            elif other == other then -1
+            else 0
+            fi;
     si
 
     impl Equatable[bool] for bool is

@@ -1,0 +1,9 @@
+min NaN NaN NaN
+max 2 2 2
+single min NaN max 2
+cmp -1 1 0 -1 1
+cmp -1 1 0 0
+single cmp -1 1 0 -1
+eq false false true true true
+single eq false true true
+=~ false true false true true
