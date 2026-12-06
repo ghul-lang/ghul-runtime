@@ -1,0 +1,403 @@
+namespace Ghul.Internal is
+    use Collections.LIST
+
+    /// The rules a path is written by: Linux's, with `/` between parts and a
+    /// leading `/` for the root, or Windows's, where a path may start with a
+    /// drive (`C:\`, or `C:` for that drive's current directory), a share
+    /// (`\\server\share`) or a lone separator for the current drive's root,
+    /// and `\` or `/` goes between parts. `host` is the set the program runs
+    /// under; IO.Path answers by it.
+    class PATH_RULES is
+        /// Whether these are Windows's rules.
+        is_windows: bool public
+
+        _host: PATH_RULES? static
+
+        /// The rules of the machine the program runs on: Windows's under Node
+        /// on Windows, and Linux's everywhere else, a page included.
+        host: PATH_RULES static pure is
+            if !_host? then
+                _host = PATH_RULES(_host_is_windows())
+            fi
+
+            return _host!
+        si
+
+        /// The rules of Linux, or of Windows.
+        ///
+        /// - is_windows: true for Windows's rules
+        init(is_windows: bool) is
+            self.is_windows = is_windows
+        si
+
+        /// The character these rules write between the parts of a path.
+        separator: char => if is_windows then '\\' else '/' fi
+
+        /// The character between the paths of a list of paths.
+        list_separator: char => if is_windows then ';' else ':' fi
+
+        /// Whether `c` goes between the parts of a path.
+        ///
+        /// - c: the character to look at
+        is_separator(c: char) -> bool pure => c == '/' \/ (is_windows /\ c == '\\')
+
+        /// Whether `text` holds a separator.
+        ///
+        /// - text: the text to look at
+        has_separator(text: string) -> bool pure => _last_separator(text) >= 0
+
+        /// How much of the start of `path` is its root: `/`; `C:\`, `C:` or a
+        /// lone separator; or `\\server\share`, without the separator after
+        /// it. Zero where `path` doesn't start at a root.
+        ///
+        /// - path: the path to look at
+        root_length(path: string) -> int pure is
+            if !is_windows then
+                return if path.length > 0 /\ path[0] == '/' then 1 else 0 fi
+            fi
+
+            if path.length >= 2 /\ path[1] == ':' /\ _is_drive_letter(path[0]) then
+                return if path.length >= 3 /\ is_separator(path[2]) then 3 else 2 fi
+            fi
+
+            if path.length >= 2 /\ is_separator(path[0]) /\ is_separator(path[1]) then
+                let server_end = _next_separator(path, 2)
+
+                if server_end < 0 \/ server_end == 2 then
+                    return path.length
+                fi
+
+                let share_end = _next_separator(path, server_end + 1)
+
+                return if share_end < 0 then path.length else share_end fi
+            fi
+
+            return if path.length > 0 /\ is_separator(path[0]) then 1 else 0 fi
+        si
+
+        /// Whether `path` starts at a root.
+        ///
+        /// - path: the path to look at
+        is_rooted(path: string?) -> bool pure =>
+            if let p = path then root_length(p) > 0 else false fi
+
+        /// Whether `path` is a root and nothing more, allowing one separator
+        /// after a share.
+        ///
+        /// - path: the path to look at
+        is_root(path: string) -> bool pure is
+            let root = root_length(path)
+
+            return root > 0 /\ (path.length == root \/ (path.length == root + 1 /\ is_separator(path[root])))
+        si
+
+        /// `first` and `second` joined into one path. Where `second` starts at
+        /// a root it is the answer on its own.
+        ///
+        /// - first: the path to start from
+        /// - second: the path to add
+        combine(first: string, second: string) -> string pure is
+            if second.length == 0 then
+                return first
+            fi
+
+            if first.length == 0 \/ is_rooted(second) then
+                return second
+            fi
+
+            let last = first[first.length - 1]
+
+            if is_separator(last) \/ (is_windows /\ first.length == 2 /\ last == ':') then
+                return "{first}{second}"
+            fi
+
+            return "{first}{separator}{second}"
+        si
+
+        /// The last part of `path`: the name of the file or directory it ends
+        /// at, or empty where it ends with a separator.
+        ///
+        /// - path: the path to take the name from
+        name_of(path: string) -> string pure =>
+            path.substring(_name_start(path))
+
+        /// Everything in `path` above its last part, or null where `path` is
+        /// a root or empty.
+        ///
+        /// - path: the path to take the directory from
+        directory_name(path: string) -> string? pure is
+            if path.length == 0 \/ is_root(path) then
+                return null
+            fi
+
+            let root = root_length(path)
+            let slash = _last_separator(path)
+
+            if slash < root then
+                return path.substring(0, root)
+            fi
+
+            return path.substring(0, slash)
+        si
+
+        /// `path` from its root, with `.` and `..` parts resolved and each
+        /// separator written as these rules write it. A path not from a root
+        /// is taken from `current`, a full path.
+        ///
+        /// - path: the path to resolve
+        /// - current: the directory a relative path is taken from
+        full_path(path: string, current: string) -> string pure is
+            let root = root_length(path)
+
+            if !is_windows /\ root > 0 /\ _is_resolved(path) then
+                return path
+            fi
+
+            if root == 0 then
+                return full_path(combine(current, path), current)
+            fi
+
+            let root_text mut = _normalised(path.substring(0, root))
+            let rest mut = path.substring(root)
+
+            if is_windows then
+                if root == 2 /\ path[1] == ':' then
+                    // C:x is x in C:'s current directory, which is known only
+                    // where it is the current drive.
+                    if current.length >= 2 /\ _same_text(current.substring(0, 2), root_text) then
+                        return full_path(combine(current, rest), current)
+                    fi
+
+                    root_text = "{root_text}\\"
+                elif root == 1 then
+                    // A lone separator is the root of the current drive or share.
+                    let current_root = root_length(current)
+
+                    root_text = _normalised(current.substring(0, current_root))
+                fi
+            fi
+
+            let parts = LIST[string]()
+
+            for part in _parts(rest) do
+                if part =~ "." then
+                    continue
+                fi
+
+                if part =~ ".." then
+                    if parts.count > 0 then
+                        parts.remove_at(parts.count - 1)
+                    fi
+
+                    continue
+                fi
+
+                parts.add(part)
+            od
+
+            let result = _joined(root_text, parts)
+
+            if path.length > root /\ is_separator(path[path.length - 1]) /\ parts.count > 0 then
+                return "{result}{separator}"
+            fi
+
+            return result
+        si
+
+        /// The path that leads from the directory `relative_to` to `path`,
+        /// both taken from `current` where relative. Where the two are on
+        /// different drives or shares there is none, and the answer is the
+        /// full path of `path`.
+        ///
+        /// - relative_to: the directory to start from
+        /// - path: the path to reach
+        /// - current: the directory a relative path is taken from
+        relative_path(relative_to: string, path: string, current: string) -> string pure is
+            let from_full = full_path(relative_to, current)
+            let to_full = full_path(path, current)
+
+            let from_root = root_length(from_full)
+            let to_root = root_length(to_full)
+
+            if is_windows /\ !_same_text(_root_name(from_full, from_root), _root_name(to_full, to_root)) then
+                return to_full
+            fi
+
+            let from = _parts(from_full.substring(from_root))
+            let to = _parts(to_full.substring(to_root))
+            let shared mut = 0
+
+            while shared < from.count /\ shared < to.count /\ _same_part(from[shared], to[shared]) do
+                shared = shared + 1
+            od
+
+            let parts = LIST[string]()
+
+            for i in shared..from.count do
+                parts.add("..")
+            od
+
+            for i in shared..to.count do
+                parts.add(to[i])
+            od
+
+            return if parts.count == 0 then "." else string.join("{separator}", parts) fi
+        si
+
+        /// `path` without a trailing separator, unless it is a root.
+        ///
+        /// - path: the path to trim
+        trimmed(path: string) -> string pure =>
+            if path.length > 1 /\ is_separator(path[path.length - 1]) /\ !is_root(path) then
+                path.substring(0, path.length - 1)
+            else
+                path
+            fi
+
+        /// The directory holding the full path `full_path`, or `full_path`
+        /// itself where it is a root.
+        ///
+        /// - full_path: a full path with no trailing separator
+        parent(full_path: string) -> string pure => directory_name(full_path) ?? full_path
+
+        /// What goes before the name of an entry of the directory
+        /// `directory` to make its full path.
+        ///
+        /// - directory: a full path with no trailing separator except on a root
+        child_prefix(directory: string) -> string pure =>
+            if directory.length > 0 /\ is_separator(directory[directory.length - 1]) then
+                directory
+            else
+                "{directory}{separator}"
+            fi
+
+        /// The directory for temporary files, ending with a separator: TEMP
+        /// or TMP on Windows, `/tmp/` elsewhere.
+        temp_path() -> string is
+            if !is_windows then
+                return "/tmp/"
+            fi
+
+            let temp = _environment_lookup("TEMP") ?? _environment_lookup("TMP") ?? "C:\\Windows\\Temp"
+
+            return child_prefix(temp)
+        si
+
+        _is_drive_letter(c: char) -> bool pure => (c >= 'A' /\ c <= 'Z') \/ (c >= 'a' /\ c <= 'z')
+
+        _next_separator(path: string, from: int) -> int pure is
+            let i mut = from
+
+            while i < path.length do
+                if is_separator(path[i]) then
+                    return i
+                fi
+
+                i = i + 1
+            od
+
+            return -1
+        si
+
+        _last_separator(path: string) -> int pure is
+            let i mut = path.length - 1
+
+            while i >= 0 do
+                if is_separator(path[i]) then
+                    return i
+                fi
+
+                i = i - 1
+            od
+
+            return -1
+        si
+
+        // Where the last part of `path` starts: after its last separator, or
+        // after the drive of `C:x`, and never inside the root.
+        _name_start(path: string) -> int pure is
+            let start = _last_separator(path) + 1
+            let root = root_length(path)
+
+            return if start < root then root else start fi
+        si
+
+        _normalised(text: string) -> string pure =>
+            if is_windows then text.replace('/', '\\') else text fi
+
+        _parts(text: string) -> LIST[string] pure is
+            let parts = LIST[string]()
+            let start mut = 0
+            let i mut = 0
+
+            while i <= text.length do
+                if i == text.length \/ is_separator(text[i]) then
+                    if i > start then
+                        parts.add(text.substring(start, i - start))
+                    fi
+
+                    start = i + 1
+                fi
+
+                i = i + 1
+            od
+
+            return parts
+        si
+
+        _joined(root_text: string, parts: LIST[string]) -> string pure is
+            if parts.count == 0 then
+                return root_text
+            fi
+
+            return "{child_prefix(root_text)}{string.join("{separator}", parts)}"
+        si
+
+        // The drive or share a full path is on.
+        _root_name(full_path: string, root: int) -> string pure =>
+            trimmed(full_path.substring(0, root))
+
+        _same_part(a: string, b: string) -> bool pure =>
+            if is_windows then _same_text(a, b) else a =~ b fi
+
+        _same_text(a: string, b: string) -> bool pure =>
+            a.to_lower_invariant() =~ b.to_lower_invariant()
+
+        // Whether the rooted `path` is already as full_path would answer it:
+        // no empty part, and no `.` or `..` part.
+        _is_resolved(path: string) -> bool pure is
+            let i mut = 1
+
+            while i < path.length do
+                let start = i
+
+                while i < path.length /\ path[i] != '/' do
+                    i = i + 1
+                od
+
+                let length = i - start
+
+                if length == 0 \/ (path[start] == '.' /\ (length == 1 \/ (length == 2 /\ path[start + 1] == '.'))) then
+                    return false
+                fi
+
+                i = i + 1
+            od
+
+            return true
+        si
+
+        @IF.wasm()
+        @intrinsic("host.os_platform")
+        _host_platform() -> string static
+
+        @IF.wasm()
+        _host_is_windows() -> bool static => _host_platform() =~ "win32"
+
+        @IF.llvm()
+        _host_is_windows() -> bool static => false
+
+        @intrinsic("host.environment_lookup")
+        _environment_lookup(name: string) -> string? static
+    si
+si

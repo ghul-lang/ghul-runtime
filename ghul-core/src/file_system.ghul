@@ -47,26 +47,21 @@ namespace IO is
         // The full path `path` names, with no trailing separator except on
         // the root.
         full(path: string) -> string static =>
-            _trimmed(Path.get_full_path(path))
-
-        _trimmed(path: string) -> string static =>
-            if path.length > 1 /\ path.ends_with('/') then path.substring(0, path.length - 1) else path fi
+            Ghul.Internal.PATH_RULES.host.trimmed(Path.get_full_path(path))
 
         // The directory holding `full_path`, which is itself a full path.
-        parent(full_path: string) -> string static is
-            let slash = full_path.last_index_of('/')
-
-            return if slash <= 0 then "/" else full_path.substring(0, slash) fi
-        si
+        parent(full_path: string) -> string static =>
+            Ghul.Internal.PATH_RULES.host.parent(full_path)
 
         // Those of `paths`, all below the directory `full_path`, that are
         // directly in it.
         direct(paths: Collections.LIST[string], full_path: string) -> Collections.LIST[string] static is
-            let skip = if full_path =~ "/" then 1 else full_path.length + 1 fi
+            let rules = Ghul.Internal.PATH_RULES.host
+            let skip = rules.child_prefix(full_path).length
             let found = Collections.LIST[string]()
 
             for path in paths do
-                if path.index_of('/', skip) < 0 then
+                if !rules.has_separator(path.substring(skip)) then
                     found.add(path)
                 fi
             od
@@ -636,7 +631,7 @@ namespace IO is
                 throw _failure(-count, directory)
             fi
 
-            let prefix = if directory =~ "/" then "/" else "{directory}/" fi
+            let prefix = Ghul.Internal.PATH_RULES.host.child_prefix(directory)
             let paths = Collections.LIST[string]()
             let i mut = 0
 
@@ -1632,12 +1627,12 @@ namespace IO is
             found.sort((a: string, b: string) -> int => string.compare_ordinal(a, b))
 
             let result = Collections.LIST[string]()
-            let skip = if full_path =~ "/" then 1 else full_path.length + 1 fi
+            let skip = Ghul.Internal.PATH_RULES.host.child_prefix(full_path).length
 
             for entry in found do
                 let relative = entry.substring(skip)
 
-                if option == SearchOption.TOP_DIRECTORY_ONLY /\ relative.contains('/') then
+                if option == SearchOption.TOP_DIRECTORY_ONLY /\ Ghul.Internal.PATH_RULES.host.has_separator(relative) then
                     continue
                 fi
 
