@@ -223,7 +223,7 @@ namespace Ghul is
     si
 
     /// Thrown by an index into an array or a string that is outside it.
-    class IndexOutOfRangeException: Exception open is
+    class IndexOutOfRangeException: Exception is
         init() is
             super.init("Index was outside the bounds of the array.");
         si
