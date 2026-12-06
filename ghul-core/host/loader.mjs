@@ -2507,7 +2507,26 @@ function describe(error, instance) {
     return `${error?.name ?? "Error"}: ${error?.message ?? String(error)}`;
 }
 
-if (is_node && process.argv[1] && import.meta.url === (await import("node:url")).pathToFileURL(process.argv[1]).href) {
+// Node loads the main module by its real path, so `import.meta.url` has every
+// symlink resolved, while the path it was launched by may run through a
+// symlinked directory: the launched path is resolved the same way before the
+// two are compared.
+async function is_main_module(url, launched) {
+    const { pathToFileURL } = await import("node:url");
+    const { realpathSync } = await import("node:fs");
+
+    let resolved = launched;
+
+    try {
+        resolved = realpathSync(launched);
+    } catch {
+        // not a file on disk: compare the path as given
+    }
+
+    return url === pathToFileURL(resolved).href;
+}
+
+if (is_node && process.argv[1] && await is_main_module(import.meta.url, process.argv[1])) {
     const { readSync, writeSync } = await import("node:fs");
 
     process.exitCode = await run({

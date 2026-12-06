@@ -221,6 +221,9 @@ jobs:
         dotnet tool update --local ghul.compiler
         dotnet tool update --local ghul.cli
 
+    - name: Check the loader starts when launched through a symlinked directory
+      run: ghul-core/host/tests/symlink-launch.sh
+
     - name: Build and run the wasm tests
       run: |
         dotnet ghul-test wasm-tests
