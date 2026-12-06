@@ -18,6 +18,11 @@ namespace Crypto is
     /// - bytes: the bytes to digest
     sha256(bytes: ARRAY[ubyte]) -> ARRAY[ubyte] => SHA256.hash_data(bytes)
 
+    /// The 20-byte RIPEMD-160 digest of `bytes`.
+    ///
+    /// - bytes: the bytes to digest
+    ripemd160(bytes: ARRAY[ubyte]) -> ARRAY[ubyte] => RIPEMD160.hash_data(bytes)
+
     /// `count` random bytes, fit for cryptography. Throws
     /// `Ghul.ArgumentOutOfRangeException` when `count` is negative.
     ///
