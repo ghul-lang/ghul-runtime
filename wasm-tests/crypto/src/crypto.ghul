@@ -4,6 +4,7 @@ use default
 use Crypto.md5
 use Crypto.sha1
 use Crypto.sha256
+use Crypto.ripemd160
 use Crypto.random_bytes
 use Crypto.random_int
 use Text.to_hex_lower
@@ -14,6 +15,10 @@ write_line(to_hex_lower(md5(abc)))
 write_line(to_hex_lower(sha1(abc)))
 write_line(to_hex_lower(sha256(abc)))
 write_line(to_hex_lower(sha256(Text.Encoding.ascii.get_bytes(""))))
+write_line(to_hex_lower(ripemd160(Text.Encoding.ascii.get_bytes(""))))
+write_line(to_hex_lower(ripemd160(abc)))
+write_line(to_hex_lower(ripemd160(Text.Encoding.ascii.get_bytes(string('a', 1_000_000)))))
+write_line("{to_hex_lower(Crypto.RIPEMD160.hash_data(abc)) =~ to_hex_lower(ripemd160(abc))}")
 write_line("{to_hex_lower(Crypto.MD5.hash_data(abc)) =~ to_hex_lower(Crypto.MD5.hash_data(abc))}")
 write_line("{to_hex_lower(Crypto.SHA256.hash_data(abc)) =~ to_hex_lower(sha256(abc))}")
 
