@@ -1,5 +1,6 @@
 use IO.Std.write_line
 use Collections
+use Ghul.Pipes
 use Ghul.LinearAlgebra
 
 let v = repeat(0) |> VECTOR(2)
