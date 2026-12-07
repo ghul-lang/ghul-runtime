@@ -12,9 +12,9 @@ namespace Ghul.LinearAlgebra is
     // two-dimensional array. Shapes are checked once, before any loop, and
     // each loop that reads elements runs to its end. Where the operands are
     // arrays or two-dimensional arrays, a loop reads their storage directly;
-    // otherwise it reads through the list or matrix interface. A matrix's
-    // storage is flat when its `elements` is an array, and a VECTOR's is
-    // flat except on .NET.
+    // otherwise it reads through the list or matrix interface. An ARRAY_2's
+    // storage is flat, and a MATRIX_2's and a VECTOR's are flat except on
+    // .NET.
 
     /// The element-wise sum of two vectors. Throws if their lengths differ.
     ///
@@ -144,7 +144,7 @@ namespace Ghul.LinearAlgebra is
     +[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = _SHAPES.same_shape("+", a, b)
 
-        if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+        if let ca = _CELLS[T].stored(a), cb = _CELLS[T].stored(b) then
             let n = ca.count
 
             if cb.count != n then
@@ -179,7 +179,7 @@ namespace Ghul.LinearAlgebra is
     -[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = _SHAPES.same_shape("-", a, b)
 
-        if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+        if let ca = _CELLS[T].stored(a), cb = _CELLS[T].stored(b) then
             let n = ca.count
 
             if cb.count != n then
@@ -214,7 +214,7 @@ namespace Ghul.LinearAlgebra is
     ⊙[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = _SHAPES.same_shape("⊙", a, b)
 
-        if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+        if let ca = _CELLS[T].stored(a), cb = _CELLS[T].stored(b) then
             let n = ca.count
 
             if cb.count != n then
@@ -248,7 +248,7 @@ namespace Ghul.LinearAlgebra is
         let (rows, columns) = a.lengths
         let zero = T.zero
 
-        if let ca: ARRAY[T] = a.elements then
+        if let ca = _CELLS[T].stored(a) then
             let n = ca.count
             let result = _CELLS[T].for_overwrite(n, T.zero)
 
@@ -277,7 +277,7 @@ namespace Ghul.LinearAlgebra is
     *[T: NumberBase[T]](a: Matrix2[T], k: T) -> Matrix2[T] is
         let (rows, columns) = a.lengths
 
-        if let ca: ARRAY[T] = a.elements then
+        if let ca = _CELLS[T].stored(a) then
             let n = ca.count
             let result = _CELLS[T].for_overwrite(n, T.zero)
 
@@ -306,7 +306,7 @@ namespace Ghul.LinearAlgebra is
     *[T: NumberBase[T]](k: T, a: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = a.lengths
 
-        if let ca: ARRAY[T] = a.elements then
+        if let ca = _CELLS[T].stored(a) then
             let n = ca.count
             let result = _CELLS[T].for_overwrite(n, T.zero)
 
@@ -336,7 +336,7 @@ namespace Ghul.LinearAlgebra is
     /[T: NumberBase[T]](a: Matrix2[T], k: T) -> Matrix2[T] is
         let (rows, columns) = a.lengths
 
-        if let ca: ARRAY[T] = a.elements then
+        if let ca = _CELLS[T].stored(a) then
             let n = ca.count
             let result = _CELLS[T].for_overwrite(n, T.zero)
 
@@ -411,7 +411,7 @@ namespace Ghul.LinearAlgebra is
             _SHAPES.throw_product(rows, columns, v.count, 1)
         fi
 
-        if let ca: ARRAY[T] = a.elements, fv: ARRAY[T] = v then
+        if let ca = _CELLS[T].stored(a), fv: ARRAY[T] = v then
             return _ARRAY_KERNELS.matrix_vector(ca, fv, rows, columns)
         fi
 
@@ -432,7 +432,7 @@ namespace Ghul.LinearAlgebra is
             _SHAPES.throw_product(1, v.count, rows, columns)
         fi
 
-        if let fv: ARRAY[T] = v, ca: ARRAY[T] = a.elements then
+        if let fv: ARRAY[T] = v, ca = _CELLS[T].stored(a) then
             return _ARRAY_KERNELS.vector_matrix(fv, ca, rows, columns)
         fi
 
@@ -1102,7 +1102,7 @@ namespace Ghul.LinearAlgebra is
 
         @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
         matrix_vector[T: NumberBase[T]](a: Matrix2[T], v: T[], rows: int, columns: int) -> T[] static is
-            if let ca: ARRAY[T] = a.elements, fv = vector(v) then
+            if let ca = _CELLS[T].stored(a), fv = vector(v) then
                 return _ARRAY_KERNELS.matrix_vector(ca, fv, rows, columns)
             fi
 
@@ -1123,7 +1123,7 @@ namespace Ghul.LinearAlgebra is
 
         @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
         vector_matrix[T: NumberBase[T]](v: T[], a: Matrix2[T], rows: int, columns: int) -> T[] static is
-            if let fv = vector(v), ca: ARRAY[T] = a.elements then
+            if let fv = vector(v), ca = _CELLS[T].stored(a) then
                 return _ARRAY_KERNELS.vector_matrix(fv, ca, rows, columns)
             fi
 
@@ -1147,7 +1147,7 @@ namespace Ghul.LinearAlgebra is
         // A VECTOR's storage, where `v` is one and keeps it flat; null
         // otherwise.
         vector[T](v: T[]) -> ARRAY[T]? static =>
-            if let vector: VECTOR[T] = v then cast ARRAY[T]?(vector.elements) else null fi
+            if let vector: VECTOR[T] = v then vector._flat_store else null fi
     si
 
     // The shape checks. Each throw_ function is called only where its check
@@ -1262,10 +1262,22 @@ namespace Ghul.LinearAlgebra is
         // Cells that every element will be written to before any is read.
         for_overwrite(count: int, fill: T) -> _CELLS[T] static => _CELLS[T](count, fill, true)
 
+        // A matrix's elements as one array where it already holds them so: an
+        // ARRAY_2's array, or a MATRIX_2's storage off .NET; null otherwise.
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        stored(matrix: Matrix2[T]) -> ARRAY[T]? static =>
+            if let cells: ARRAY[T] = matrix.elements then
+                cells
+            elif let store: MATRIX_2[T] = matrix then
+                store._flat_store
+            else
+                null
+            fi
+
         // The matrix's elements as an array: its own storage where that is
         // flat, otherwise a copy.
         flat(matrix: Matrix2[T]) -> ARRAY[T] static is
-            if let cells: ARRAY[T] = matrix.elements then
+            if let cells = stored(matrix) then
                 return cells
             fi
 

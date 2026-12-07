@@ -114,5 +114,17 @@ namespace Tests is
             are_equal("{[1.0, 1.0] * m}", "{VECTOR([1.0, 1.0]) * m}")
             is_true(thrown(() is a + VECTOR([1.0]); si))
         si
+
+        @Test()
+        Elements_IsAViewThatDoesntGiveAccessToTheStorage() is
+            let v = VECTOR([1, 2, 3])
+            let view = v.elements
+
+            v[0] = 9
+
+            are_equal("9 2 3", view |> join(" "))
+            is_true(!isa LIST[int](view))
+            is_true(!isa ARRAY[int](view))
+        si
     si
 si
