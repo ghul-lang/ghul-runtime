@@ -20,18 +20,28 @@ namespace Ghul.LinearAlgebra is
     /// - a: the left vector
     /// - b: the right vector
     +[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
-        let n = _SHAPES.same_length("+", a, b)
-        let result = _CELLS[T](n, T.zero)
-
         if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            let n = fa.count
+
+            if fb.count != n then
+                _SHAPES.throw_lengths("+", n, fb.count)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
             for i in 0..n do
                 result[i] = fa[i] + fb[i]
             od
-        else
-            for i in 0..n do
-                result[i] = a[i] + b[i]
-            od
+
+            return result.array
         fi
+
+        let n = _SHAPES.same_length("+", a, b)
+        let result = _CELLS[T].for_overwrite(n, T.zero)
+
+        for i in 0..n do
+            result[i] = a[i] + b[i]
+        od
 
         return result.array
     si
@@ -42,18 +52,28 @@ namespace Ghul.LinearAlgebra is
     /// - a: the left vector
     /// - b: the right vector
     -[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
-        let n = _SHAPES.same_length("-", a, b)
-        let result = _CELLS[T](n, T.zero)
-
         if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            let n = fa.count
+
+            if fb.count != n then
+                _SHAPES.throw_lengths("-", n, fb.count)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
             for i in 0..n do
                 result[i] = fa[i] - fb[i]
             od
-        else
-            for i in 0..n do
-                result[i] = a[i] - b[i]
-            od
+
+            return result.array
         fi
+
+        let n = _SHAPES.same_length("-", a, b)
+        let result = _CELLS[T].for_overwrite(n, T.zero)
+
+        for i in 0..n do
+            result[i] = a[i] - b[i]
+        od
 
         return result.array
     si
@@ -64,18 +84,28 @@ namespace Ghul.LinearAlgebra is
     /// - a: the left vector
     /// - b: the right vector
     ⊙[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
-        let n = _SHAPES.same_length("⊙", a, b)
-        let result = _CELLS[T](n, T.zero)
-
         if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            let n = fa.count
+
+            if fb.count != n then
+                _SHAPES.throw_lengths("⊙", n, fb.count)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
             for i in 0..n do
                 result[i] = fa[i] * fb[i]
             od
-        else
-            for i in 0..n do
-                result[i] = a[i] * b[i]
-            od
+
+            return result.array
         fi
+
+        let n = _SHAPES.same_length("⊙", a, b)
+        let result = _CELLS[T].for_overwrite(n, T.zero)
+
+        for i in 0..n do
+            result[i] = a[i] * b[i]
+        od
 
         return result.array
     si
@@ -84,19 +114,25 @@ namespace Ghul.LinearAlgebra is
     ///
     /// - a: the vector
     -[T: NumberBase[T]](a: T[]) -> T[] is
-        let n = a.count
         let zero = T.zero
-        let result = _CELLS[T](n, zero)
 
         if let fa: ARRAY[T] = a then
+            let n = fa.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
             for i in 0..n do
                 result[i] = zero - fa[i]
             od
-        else
-            for i in 0..n do
-                result[i] = zero - a[i]
-            od
+
+            return result.array
         fi
+
+        let n = a.count
+        let result = _CELLS[T].for_overwrite(n, T.zero)
+
+        for i in 0..n do
+            result[i] = zero - a[i]
+        od
 
         return result.array
     si
@@ -106,18 +142,23 @@ namespace Ghul.LinearAlgebra is
     /// - a: the vector
     /// - k: the scalar
     *[T: NumberBase[T]](a: T[], k: T) -> T[] is
-        let n = a.count
-        let result = _CELLS[T](n, T.zero)
-
         if let fa: ARRAY[T] = a then
+            let n = fa.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
             for i in 0..n do
                 result[i] = fa[i] * k
             od
-        else
-            for i in 0..n do
-                result[i] = a[i] * k
-            od
+
+            return result.array
         fi
+
+        let n = a.count
+        let result = _CELLS[T].for_overwrite(n, T.zero)
+
+        for i in 0..n do
+            result[i] = a[i] * k
+        od
 
         return result.array
     si
@@ -127,18 +168,23 @@ namespace Ghul.LinearAlgebra is
     /// - k: the scalar
     /// - a: the vector
     *[T: NumberBase[T]](k: T, a: T[]) -> T[] is
-        let n = a.count
-        let result = _CELLS[T](n, T.zero)
-
         if let fa: ARRAY[T] = a then
+            let n = fa.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
             for i in 0..n do
                 result[i] = k * fa[i]
             od
-        else
-            for i in 0..n do
-                result[i] = k * a[i]
-            od
+
+            return result.array
         fi
+
+        let n = a.count
+        let result = _CELLS[T].for_overwrite(n, T.zero)
+
+        for i in 0..n do
+            result[i] = k * a[i]
+        od
 
         return result.array
     si
@@ -149,18 +195,23 @@ namespace Ghul.LinearAlgebra is
     /// - a: the vector
     /// - k: the scalar
     /[T: NumberBase[T]](a: T[], k: T) -> T[] is
-        let n = a.count
-        let result = _CELLS[T](n, T.zero)
-
         if let fa: ARRAY[T] = a then
+            let n = fa.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
             for i in 0..n do
                 result[i] = fa[i] / k
             od
-        else
-            for i in 0..n do
-                result[i] = a[i] / k
-            od
+
+            return result.array
         fi
+
+        let n = a.count
+        let result = _CELLS[T].for_overwrite(n, T.zero)
+
+        for i in 0..n do
+            result[i] = a[i] / k
+        od
 
         return result.array
     si
@@ -172,18 +223,27 @@ namespace Ghul.LinearAlgebra is
     /// - a: the left vector
     /// - b: the right vector
     ⋅[T: NumberBase[T]](a: T[], b: T[]) -> T is
-        let n = _SHAPES.same_length("⋅", a, b)
         let sum mut = T.zero
 
         if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            let n = fa.count
+
+            if fb.count != n then
+                _SHAPES.throw_lengths("⋅", n, fb.count)
+            fi
+
             for i in 0..n do
                 sum = sum + fa[i] * fb[i]
             od
-        else
-            for i in 0..n do
-                sum = sum + a[i] * b[i]
-            od
+
+            return sum
         fi
+
+        let n = _SHAPES.same_length("⋅", a, b)
+
+        for i in 0..n do
+            sum = sum + a[i] * b[i]
+        od
 
         return sum
     si
@@ -215,21 +275,30 @@ namespace Ghul.LinearAlgebra is
     /// - b: the right matrix
     +[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = _SHAPES.same_shape("+", a, b)
-        let n = rows * columns
-        let result = _CELLS[T](n, T.zero)
 
         if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+            let n = ca.count
+
+            if cb.count != n then
+                _SHAPES.throw_shapes("+", rows, columns, rows, columns)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
 
             for i in 0..n do
                 result[i] = ca[i] + cb[i]
             od
-        else
-            for r in 0..rows do
-                for c in 0..columns do
-                    result[r * columns + c] = a[r, c] + b[r, c]
-                od
-            od
+
+            return result.matrix(rows, columns)
         fi
+
+        let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+        for r in 0..rows do
+            for c in 0..columns do
+                result[r * columns + c] = a[r, c] + b[r, c]
+            od
+        od
 
         return result.matrix(rows, columns)
     si
@@ -241,21 +310,30 @@ namespace Ghul.LinearAlgebra is
     /// - b: the right matrix
     -[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = _SHAPES.same_shape("-", a, b)
-        let n = rows * columns
-        let result = _CELLS[T](n, T.zero)
 
         if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+            let n = ca.count
+
+            if cb.count != n then
+                _SHAPES.throw_shapes("-", rows, columns, rows, columns)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
 
             for i in 0..n do
                 result[i] = ca[i] - cb[i]
             od
-        else
-            for r in 0..rows do
-                for c in 0..columns do
-                    result[r * columns + c] = a[r, c] - b[r, c]
-                od
-            od
+
+            return result.matrix(rows, columns)
         fi
+
+        let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+        for r in 0..rows do
+            for c in 0..columns do
+                result[r * columns + c] = a[r, c] - b[r, c]
+            od
+        od
 
         return result.matrix(rows, columns)
     si
@@ -267,21 +345,30 @@ namespace Ghul.LinearAlgebra is
     /// - b: the right matrix
     ⊙[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = _SHAPES.same_shape("⊙", a, b)
-        let n = rows * columns
-        let result = _CELLS[T](n, T.zero)
 
         if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+            let n = ca.count
+
+            if cb.count != n then
+                _SHAPES.throw_shapes("⊙", rows, columns, rows, columns)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
 
             for i in 0..n do
                 result[i] = ca[i] * cb[i]
             od
-        else
-            for r in 0..rows do
-                for c in 0..columns do
-                    result[r * columns + c] = a[r, c] * b[r, c]
-                od
-            od
+
+            return result.matrix(rows, columns)
         fi
+
+        let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+        for r in 0..rows do
+            for c in 0..columns do
+                result[r * columns + c] = a[r, c] * b[r, c]
+            od
+        od
 
         return result.matrix(rows, columns)
     si
@@ -292,20 +379,25 @@ namespace Ghul.LinearAlgebra is
     -[T: NumberBase[T]](a: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = a.lengths
         let zero = T.zero
-        let result = _CELLS[T](rows * columns, zero)
 
         if let ca: ARRAY[T] = a.elements then
+            let n = ca.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
 
-            for i in 0..rows * columns do
+            for i in 0..n do
                 result[i] = zero - ca[i]
             od
-        else
-            for r in 0..rows do
-                for c in 0..columns do
-                    result[r * columns + c] = zero - a[r, c]
-                od
-            od
+
+            return result.matrix(rows, columns)
         fi
+
+        let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+        for r in 0..rows do
+            for c in 0..columns do
+                result[r * columns + c] = zero - a[r, c]
+            od
+        od
 
         return result.matrix(rows, columns)
     si
@@ -316,20 +408,25 @@ namespace Ghul.LinearAlgebra is
     /// - k: the scalar
     *[T: NumberBase[T]](a: Matrix2[T], k: T) -> Matrix2[T] is
         let (rows, columns) = a.lengths
-        let result = _CELLS[T](rows * columns, T.zero)
 
         if let ca: ARRAY[T] = a.elements then
+            let n = ca.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
 
-            for i in 0..rows * columns do
+            for i in 0..n do
                 result[i] = ca[i] * k
             od
-        else
-            for r in 0..rows do
-                for c in 0..columns do
-                    result[r * columns + c] = a[r, c] * k
-                od
-            od
+
+            return result.matrix(rows, columns)
         fi
+
+        let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+        for r in 0..rows do
+            for c in 0..columns do
+                result[r * columns + c] = a[r, c] * k
+            od
+        od
 
         return result.matrix(rows, columns)
     si
@@ -340,20 +437,25 @@ namespace Ghul.LinearAlgebra is
     /// - a: the matrix
     *[T: NumberBase[T]](k: T, a: Matrix2[T]) -> Matrix2[T] is
         let (rows, columns) = a.lengths
-        let result = _CELLS[T](rows * columns, T.zero)
 
         if let ca: ARRAY[T] = a.elements then
+            let n = ca.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
 
-            for i in 0..rows * columns do
+            for i in 0..n do
                 result[i] = k * ca[i]
             od
-        else
-            for r in 0..rows do
-                for c in 0..columns do
-                    result[r * columns + c] = k * a[r, c]
-                od
-            od
+
+            return result.matrix(rows, columns)
         fi
+
+        let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+        for r in 0..rows do
+            for c in 0..columns do
+                result[r * columns + c] = k * a[r, c]
+            od
+        od
 
         return result.matrix(rows, columns)
     si
@@ -365,20 +467,25 @@ namespace Ghul.LinearAlgebra is
     /// - k: the scalar
     /[T: NumberBase[T]](a: Matrix2[T], k: T) -> Matrix2[T] is
         let (rows, columns) = a.lengths
-        let result = _CELLS[T](rows * columns, T.zero)
 
         if let ca: ARRAY[T] = a.elements then
+            let n = ca.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
 
-            for i in 0..rows * columns do
+            for i in 0..n do
                 result[i] = ca[i] / k
             od
-        else
-            for r in 0..rows do
-                for c in 0..columns do
-                    result[r * columns + c] = a[r, c] / k
-                od
-            od
+
+            return result.matrix(rows, columns)
         fi
+
+        let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+        for r in 0..rows do
+            for c in 0..columns do
+                result[r * columns + c] = a[r, c] / k
+            od
+        od
 
         return result.matrix(rows, columns)
     si
@@ -398,30 +505,26 @@ namespace Ghul.LinearAlgebra is
             _SHAPES.throw_product(rows, inner, b_rows, columns)
         fi
 
+        // Each element of both operands is read many times, so an operand
+        // that isn't flat already is copied once into an array.
+        let ca = _CELLS[T].flat(a)
+        let cb = _CELLS[T].flat(b)
+
+        if ca.count != rows * inner \/ cb.count != inner * columns then
+            _SHAPES.throw_product(rows, inner, b_rows, columns)
+        fi
+
         let result = _CELLS[T](rows * columns, T.zero)
 
-        if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+        for i in 0..rows do
+            for k in 0..inner do
+                let aik = ca[i * inner + k]
 
-            for i in 0..rows do
-                for k in 0..inner do
-                    let aik = ca[i * inner + k]
-
-                    for j in 0..columns do
-                        result[i * columns + j] = result[i * columns + j] + aik * cb[k * columns + j]
-                    od
+                for j in 0..columns do
+                    result[i * columns + j] = result[i * columns + j] + aik * cb[k * columns + j]
                 od
             od
-        else
-            for i in 0..rows do
-                for k in 0..inner do
-                    let aik = a[i, k]
-
-                    for j in 0..columns do
-                        result[i * columns + j] = result[i * columns + j] + aik * b[k, j]
-                    od
-                od
-            od
-        fi
+        od
 
         return result.matrix(rows, columns)
     si
@@ -440,9 +543,12 @@ namespace Ghul.LinearAlgebra is
             _SHAPES.throw_product(rows, columns, v.count, 1)
         fi
 
-        let result = _CELLS[T](rows, T.zero)
+        let result = _CELLS[T].for_overwrite(rows, T.zero)
 
         if let ca: ARRAY[T] = a.elements, fv: ARRAY[T] = v then
+            if ca.count != rows * columns \/ fv.count != columns then
+                _SHAPES.throw_product(rows, columns, fv.count, 1)
+            fi
 
             for i in 0..rows do
                 let sum mut = T.zero
@@ -453,17 +559,19 @@ namespace Ghul.LinearAlgebra is
 
                 result[i] = sum
             od
-        else
-            for i in 0..rows do
-                let sum mut = T.zero
 
-                for k in 0..columns do
-                    sum = sum + a[i, k] * v[k]
-                od
-
-                result[i] = sum
-            od
+            return result.array
         fi
+
+        for i in 0..rows do
+            let sum mut = T.zero
+
+            for k in 0..columns do
+                sum = sum + a[i, k] * v[k]
+            od
+
+            result[i] = sum
+        od
 
         return result.array
     si
@@ -485,6 +593,9 @@ namespace Ghul.LinearAlgebra is
         let result = _CELLS[T](columns, T.zero)
 
         if let fv: ARRAY[T] = v, ca: ARRAY[T] = a.elements then
+            if fv.count != rows \/ ca.count != rows * columns then
+                _SHAPES.throw_product(1, fv.count, rows, columns)
+            fi
 
             for k in 0..rows do
                 let vk = fv[k]
@@ -493,15 +604,17 @@ namespace Ghul.LinearAlgebra is
                     result[j] = result[j] + vk * ca[k * columns + j]
                 od
             od
-        else
-            for k in 0..rows do
-                let vk = v[k]
 
-                for j in 0..columns do
-                    result[j] = result[j] + vk * a[k, j]
-                od
-            od
+            return result.array
         fi
+
+        for k in 0..rows do
+            let vk = v[k]
+
+            for j in 0..columns do
+                result[j] = result[j] + vk * a[k, j]
+            od
+        od
 
         return result.array
     si
@@ -953,6 +1066,35 @@ namespace Ghul.LinearAlgebra is
             for i in 0..count do
                 Ghul._array_set(_array, i, fill)
             od
+        si
+
+        // On .NET the list has to hold `count` elements before any is
+        // written, so it is filled; elsewhere the array is left as allocated.
+        @IF.dotnet()
+        init(count: int, fill: T, overwrite: bool) is
+            _list = LIST[T](count)
+
+            for i in 0..count do
+                _list.add(fill)
+            od
+        si
+
+        @IF.not.dotnet()
+        init(count: int, fill: T, overwrite: bool) is
+            _array = Ghul._array_new[T](count)
+        si
+
+        // Cells that every element will be written to before any is read.
+        for_overwrite(count: int, fill: T) -> _CELLS[T] static => _CELLS[T](count, fill, true)
+
+        // The matrix's elements as an array: its own storage where that is
+        // flat, otherwise a copy.
+        flat(matrix: Matrix2[T]) -> ARRAY[T] static is
+            if let cells: ARRAY[T] = matrix.elements then
+                return cells
+            fi
+
+            return LIST[T](matrix.elements).to_array()
         si
 
         @IF.dotnet()
