@@ -1,0 +1,238 @@
+namespace Tests is
+    use Collections
+    use Ghul.Pipes
+    use Ghul.LinearAlgebra
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    @TestClass()
+    class LinearAlgebraShould is
+        init() is
+        si
+
+        refused(action: () -> void) -> bool is
+            try
+                action()
+            catch e: Ghul.ArgumentException
+                return true
+            yrt
+
+            return false
+        si
+
+        @Test()
+        VectorOperators_OnArrays_WorkElementByElement() is
+            let u = [1, 2, 3]
+            let v = [4, 5, 6]
+
+            are_equal("[5, 7, 9]", "{u + v}")
+            are_equal("[-3, -3, -3]", "{u - v}")
+            are_equal("[4, 10, 18]", "{u ⊙ v}")
+            are_equal("[-1, -2, -3]", "{-u}")
+            are_equal("[2, 4, 6]", "{u * 2}")
+            are_equal("[3, 6, 9]", "{3 * u}")
+            are_equal("[2, 2, 3]", "{v / 2}")
+            are_equal(32, u ⋅ v)
+        si
+
+        @Test()
+        VectorOperators_OnLists_GiveTheSameResultsAsOnArrays() is
+            let u = LIST[double]([1.0, 2.0, 3.0])
+            let v: double[] = [4.0, 5.0, 6.0]
+
+            are_equal("[5, 7, 9]", "{u + v}")
+            are_equal("[-3, -3, -3]", "{u - v}")
+            are_equal("[-1, -2, -3]", "{-u}")
+            are_equal("[0.5, 1, 1.5]", "{u / 2.0}")
+            are_equal(32.0, u ⋅ v)
+        si
+
+        @Test()
+        VectorOperators_ReturnFreshArrays() is
+            let u = LIST[int]([1, 2])
+            let sum = u + [0, 0]
+
+            u[0] = 9
+
+            are_equal("[1, 2]", "{sum}")
+        si
+
+        @Test()
+        VectorOperators_OfDifferentLengths_Throw() is
+            is_true(refused(() is let r = [1, 2] + [1, 2, 3]; si))
+            is_true(refused(() is let r = [1, 2] - [1]; si))
+            is_true(refused(() is let r = [1, 2] ⊙ [1]; si))
+            is_true(refused(() is let r = [1, 2] ⋅ [1]; si))
+        si
+
+        @Test()
+        OuterProduct_GivesEachPairProduct() is
+            are_equal("[[1, 10], [2, 20], [3, 30]]", "{[1, 2, 3] ⊗ [1, 10]}")
+        si
+
+        @Test()
+        MatrixOperators_OnArrays_WorkElementByElement() is
+            let a: int[,] = [[1, 2], [3, 4]]
+            let b: int[,] = [[5, 6], [7, 8]]
+
+            are_equal("[[6, 8], [10, 12]]", "{a + b}")
+            are_equal("[[-4, -4], [-4, -4]]", "{a - b}")
+            are_equal("[[5, 12], [21, 32]]", "{a ⊙ b}")
+            are_equal("[[-1, -2], [-3, -4]]", "{-a}")
+            are_equal("[[10, 20], [30, 40]]", "{a * 10}")
+            are_equal("[[2, 4], [6, 8]]", "{2 * a}")
+            are_equal("[[2, 3], [3, 4]]", "{b / 2}")
+        si
+
+        @Test()
+        MatrixOperators_OnViewsAndMatrices_GiveTheSameResultsAsOnArrays() is
+            let a: int[,] = [[1, 2], [3, 4]]
+            let g = MATRIX([[5, 6], [7, 8]])
+
+            are_equal("[[6, 8], [10, 12]]", "{a + g}")
+            are_equal("[[19, 22], [43, 50]]", "{a * g}")
+            are_equal("[[5, 11], [11, 25]]", "{a * a.transpose}")
+            are_equal("[[2, 5], [5, 8]]", "{a + a.transpose}")
+        si
+
+        @Test()
+        MatrixOperators_ReturnFreshMatrices() is
+            let g = MATRIX([[1, 2], [3, 4]])
+            let doubled = g * 2
+
+            g[0, 0] = 9
+
+            are_equal("[[2, 4], [6, 8]]", "{doubled}")
+        si
+
+        @Test()
+        MatrixProduct_WithVectors_TreatsThemAsColumnOrRow() is
+            let a: int[,] = [[1, 2, 3], [4, 5, 6]]
+
+            are_equal("[6, 15]", "{a * [1, 1, 1]}")
+            are_equal("[9, 12, 15]", "{[1, 2] * a}")
+            are_equal("[[1, 4], [2, 5], [3, 6]]", "{ARRAY_2(a.transpose)}")
+            are_equal("[[14, 32], [32, 77]]", "{a * a.transpose}")
+        si
+
+        @Test()
+        MatrixOperators_OfMismatchedShapes_Throw() is
+            let a: int[,] = [[1, 2], [3, 4]]
+            let wide: int[,] = [[1, 2, 3]]
+
+            is_true(refused(() is let r = a + wide; si))
+            is_true(refused(() is let r = a ⊙ wide; si))
+            is_true(refused(() is let r = wide * a; si))
+            is_true(refused(() is let r = a * [1, 2, 3]; si))
+            is_true(refused(() is let r = [1, 2, 3] * a; si))
+        si
+
+        @Test()
+        KroneckerProduct_LaysOutBlocks() is
+            let a: int[,] = [[1, 2], [3, 4]]
+
+            are_equal("[[1, 0, 2, 0], [0, 1, 0, 2], [3, 0, 4, 0], [0, 3, 0, 4]]", "{a ⊗ identity[int](2)}")
+            are_equal("[[1, 2, 2, 4]]", "{ARRAY_2([[1, 2]]) ⊗ ARRAY_2([[1, 2]])}")
+        si
+
+        @Test()
+        Power_RepeatsTheProduct() is
+            let a: int[,] = [[1, 2], [3, 4]]
+            let fibonacci: long[,] = [[1L, 1L], [1L, 0L]]
+
+            are_equal("[[1, 0], [0, 1]]", "{a ** 0}")
+            are_equal("[[1, 2], [3, 4]]", "{a ** 1}")
+            are_equal("[[1069, 1558], [2337, 3406]]", "{a ** 5}")
+            are_equal(12586269025L, (fibonacci ** 50)[0, 1])
+            is_true(refused(() is let r = a ** -1; si))
+            is_true(refused(() is let r = ARRAY_2([[1, 2]]) ** 2; si))
+        si
+
+        @Test()
+        Identity_TakesItsElementTypeFromTheContext() is
+            let i: double[,] = identity(2)
+
+            are_equal("[[1, 0], [0, 1]]", "{i}")
+            are_equal(0, identity[int](0).count)
+            is_true(refused(() is let r = identity[int](-1); si))
+        si
+
+        @Test()
+        Trace_SumsTheDiagonal() is
+            are_equal(5, trace(ARRAY_2([[1, 2], [3, 4]])))
+            are_equal(0, trace(identity[int](0)))
+            is_true(refused(() is let r = trace(ARRAY_2([[1, 2, 3]])); si))
+        si
+
+        @Test()
+        Determinant_OfIntegers_IsExact() is
+            are_equal(-2, determinant(ARRAY_2([[1, 2], [3, 4]])))
+            are_equal(0, determinant(ARRAY_2([[2, 0, 1], [1, 3, 2], [1, 1, 1]])))
+            are_equal(-3, determinant(ARRAY_2([[0, 1, 0], [1, 0, 0], [0, 0, 3]])))
+            are_equal(1, determinant(identity[int](4)))
+            are_equal(1, determinant(identity[int](0)))
+            are_equal(7n, determinant(ARRAY_2([[2n, 1n], [1n, 4n]])))
+            is_true(refused(() is let r = determinant(ARRAY_2([[1, 2]])); si))
+        si
+
+        @Test()
+        Determinant_OfDoubles_UsesOrdinaryElimination() is
+            are_equal("10.0000", "{determinant(ARRAY_2([[4.0, 7.0], [2.0, 6.0]])):F4}")
+            are_equal("8", "{determinant(ARRAY_2([[2.0s, 0.0s], [0.0s, 4.0s]]))}")
+        si
+
+        @Test()
+        Inverse_TimesTheMatrix_IsTheIdentity() is
+            let d: double[,] = [[4.0, 7.0], [2.0, 6.0]]
+            let inv = inverse(d)
+
+            are_equal("0.6000 -0.7000 -0.2000 0.4000", inv.elements |> map(e => "{e:F4}") |> join(" "))
+            are_equal("1.0000 0.0000 0.0000 1.0000", (d * inv).elements |> map(e => "{e:F4}") |> join(" "))
+            are_equal("[[0.5, 0], [0, 0.25]]", "{inverse(ARRAY_2([[2.0s, 0.0s], [0.0s, 4.0s]]))}")
+        si
+
+        @Test()
+        Inverse_OfASingularOrNonSquareMatrix_Throws() is
+            is_true(refused(() is let r = inverse(ARRAY_2([[1.0, 2.0], [2.0, 4.0]])); si))
+            is_true(refused(() is let r = inverse(ARRAY_2([[1.0, 2.0]])); si))
+        si
+
+        @Test()
+        Solve_FindsTheVectorOrMatrix() is
+            let s: double[,] = [[2.0, 1.0, -1.0], [-3.0, -1.0, 2.0], [-2.0, 1.0, 2.0]]
+
+            are_equal("2.0000 3.0000 -1.0000", solve(s, [8.0, -11.0, -3.0]) |> map(e => "{e:F4}") |> join(" "))
+
+            let xs = solve(s, ARRAY_2([[8.0, 1.0], [-11.0, 0.0], [-3.0, 0.0]]))
+
+            are_equal("2.0000 3.0000 -1.0000", [xs[0, 0], xs[1, 0], xs[2, 0]] |> map(e => "{e:F4}") |> join(" "))
+            are_equal("[1, 2]", "{solve(ARRAY_2([[2.0s, 0.0s], [0.0s, 1.0s]]), [2.0s, 2.0s])}")
+            is_true(refused(() is let r = solve(s, [1.0, 2.0]); si))
+        si
+
+        @Test()
+        InverseAndSolve_OfDecimals_AreExactWhereTheyCanBe() is
+            let d: decimal[,] = [[2m, 0m], [0m, 4m]]
+
+            let inv = inverse(d)
+            let x = solve(d, [2m, 2m])
+
+            is_true(inv[0, 0] =~ 0.5m /\ inv[0, 1] =~ 0m /\ inv[1, 0] =~ 0m /\ inv[1, 1] =~ 0.25m)
+            is_true(x[0] =~ 1m /\ x[1] =~ 0.5m)
+        si
+
+        @Test()
+        InverseAndSolve_OfComplexNumbers_Work() is
+            let i = 0r + 1j
+            let c: complex[,] = [[i, 0r + 0j], [0r + 0j, 2r + 0j]]
+            let inv = inverse(c)
+
+            are_equal(0.0, inv[0, 0].real)
+            are_equal(-1.0, inv[0, 0].imaginary)
+            are_equal(0.5, inv[1, 1].real)
+            are_equal(1.0, solve(c, [i, 2r + 0j])[1].real)
+        si
+    si
+si

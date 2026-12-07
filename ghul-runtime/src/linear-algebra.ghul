@@ -1,0 +1,981 @@
+namespace Ghul.LinearAlgebra is
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+    use Collections
+    use Ghul.Math.NumberBase
+    use Ghul.Math.AdditionOperators.`+
+    use Ghul.Math.SubtractionOperators.`-
+    use Ghul.Math.MultiplyOperators.`*
+    use Ghul.Math.DivisionOperators.`/
+
+    // Vectors are `T[]` and matrices `T[,]`, for any numeric element type.
+    // Every result is freshly allocated flat storage: an array, or a
+    // two-dimensional array. Shapes are checked once, before any loop, and
+    // each loop that reads elements runs to its end. Where the operands are
+    // arrays or two-dimensional arrays, a loop reads their storage directly;
+    // otherwise it reads through the list or matrix interface. A matrix's
+    // storage is flat when its `elements` is an array.
+
+    /// The element-wise sum of two vectors. Throws if their lengths differ.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    +[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
+        let n = _SHAPES.same_length("+", a, b)
+        let result = _CELLS[T](n, T.zero)
+
+        if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            for i in 0..n do
+                result[i] = fa[i] + fb[i]
+            od
+        else
+            for i in 0..n do
+                result[i] = a[i] + b[i]
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The element-wise difference of two vectors. Throws if their lengths
+    /// differ.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    -[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
+        let n = _SHAPES.same_length("-", a, b)
+        let result = _CELLS[T](n, T.zero)
+
+        if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            for i in 0..n do
+                result[i] = fa[i] - fb[i]
+            od
+        else
+            for i in 0..n do
+                result[i] = a[i] - b[i]
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The element-wise (Hadamard) product of two vectors. Throws if their
+    /// lengths differ.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    ⊙[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
+        let n = _SHAPES.same_length("⊙", a, b)
+        let result = _CELLS[T](n, T.zero)
+
+        if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            for i in 0..n do
+                result[i] = fa[i] * fb[i]
+            od
+        else
+            for i in 0..n do
+                result[i] = a[i] * b[i]
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The vector with each element negated.
+    ///
+    /// - a: the vector
+    -[T: NumberBase[T]](a: T[]) -> T[] is
+        let n = a.count
+        let zero = T.zero
+        let result = _CELLS[T](n, zero)
+
+        if let fa: ARRAY[T] = a then
+            for i in 0..n do
+                result[i] = zero - fa[i]
+            od
+        else
+            for i in 0..n do
+                result[i] = zero - a[i]
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The vector with each element multiplied by `k`.
+    ///
+    /// - a: the vector
+    /// - k: the scalar
+    *[T: NumberBase[T]](a: T[], k: T) -> T[] is
+        let n = a.count
+        let result = _CELLS[T](n, T.zero)
+
+        if let fa: ARRAY[T] = a then
+            for i in 0..n do
+                result[i] = fa[i] * k
+            od
+        else
+            for i in 0..n do
+                result[i] = a[i] * k
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The vector with each element multiplied by `k`.
+    ///
+    /// - k: the scalar
+    /// - a: the vector
+    *[T: NumberBase[T]](k: T, a: T[]) -> T[] is
+        let n = a.count
+        let result = _CELLS[T](n, T.zero)
+
+        if let fa: ARRAY[T] = a then
+            for i in 0..n do
+                result[i] = k * fa[i]
+            od
+        else
+            for i in 0..n do
+                result[i] = k * a[i]
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The vector with each element divided by `k`, as the element type
+    /// divides: an integer vector's elements are truncated.
+    ///
+    /// - a: the vector
+    /// - k: the scalar
+    /[T: NumberBase[T]](a: T[], k: T) -> T[] is
+        let n = a.count
+        let result = _CELLS[T](n, T.zero)
+
+        if let fa: ARRAY[T] = a then
+            for i in 0..n do
+                result[i] = fa[i] / k
+            od
+        else
+            for i in 0..n do
+                result[i] = a[i] / k
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The dot product of two vectors: the sum of the products of their
+    /// elements. The order in which the products are summed isn't
+    /// specified. Throws if their lengths differ.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    ⋅[T: NumberBase[T]](a: T[], b: T[]) -> T is
+        let n = _SHAPES.same_length("⋅", a, b)
+        let sum mut = T.zero
+
+        if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            for i in 0..n do
+                sum = sum + fa[i] * fb[i]
+            od
+        else
+            for i in 0..n do
+                sum = sum + a[i] * b[i]
+            od
+        fi
+
+        return sum
+    si
+
+    /// The outer product of two vectors: the matrix whose element `[i, j]`
+    /// is `a[i] * b[j]`.
+    ///
+    /// - a: the vector giving the rows
+    /// - b: the vector giving the columns
+    ⊗[T: NumberBase[T]](a: T[], b: T[]) -> Matrix2[T] is
+        let rows = a.count
+        let columns = b.count
+        let result = _CELLS[T](rows * columns, T.zero)
+
+        for i in 0..rows do
+            let ai = a[i]
+
+            for j in 0..columns do
+                result[i * columns + j] = ai * b[j]
+            od
+        od
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The element-wise sum of two matrices. Throws if their shapes differ.
+    ///
+    /// - a: the left matrix
+    /// - b: the right matrix
+    +[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
+        let (rows, columns) = _SHAPES.same_shape("+", a, b)
+        let n = rows * columns
+        let result = _CELLS[T](n, T.zero)
+
+        if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+
+            for i in 0..n do
+                result[i] = ca[i] + cb[i]
+            od
+        else
+            for r in 0..rows do
+                for c in 0..columns do
+                    result[r * columns + c] = a[r, c] + b[r, c]
+                od
+            od
+        fi
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The element-wise difference of two matrices. Throws if their shapes
+    /// differ.
+    ///
+    /// - a: the left matrix
+    /// - b: the right matrix
+    -[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
+        let (rows, columns) = _SHAPES.same_shape("-", a, b)
+        let n = rows * columns
+        let result = _CELLS[T](n, T.zero)
+
+        if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+
+            for i in 0..n do
+                result[i] = ca[i] - cb[i]
+            od
+        else
+            for r in 0..rows do
+                for c in 0..columns do
+                    result[r * columns + c] = a[r, c] - b[r, c]
+                od
+            od
+        fi
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The element-wise (Hadamard) product of two matrices. Throws if their
+    /// shapes differ.
+    ///
+    /// - a: the left matrix
+    /// - b: the right matrix
+    ⊙[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
+        let (rows, columns) = _SHAPES.same_shape("⊙", a, b)
+        let n = rows * columns
+        let result = _CELLS[T](n, T.zero)
+
+        if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+
+            for i in 0..n do
+                result[i] = ca[i] * cb[i]
+            od
+        else
+            for r in 0..rows do
+                for c in 0..columns do
+                    result[r * columns + c] = a[r, c] * b[r, c]
+                od
+            od
+        fi
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The matrix with each element negated.
+    ///
+    /// - a: the matrix
+    -[T: NumberBase[T]](a: Matrix2[T]) -> Matrix2[T] is
+        let (rows, columns) = a.lengths
+        let zero = T.zero
+        let result = _CELLS[T](rows * columns, zero)
+
+        if let ca: ARRAY[T] = a.elements then
+
+            for i in 0..rows * columns do
+                result[i] = zero - ca[i]
+            od
+        else
+            for r in 0..rows do
+                for c in 0..columns do
+                    result[r * columns + c] = zero - a[r, c]
+                od
+            od
+        fi
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The matrix with each element multiplied by `k`.
+    ///
+    /// - a: the matrix
+    /// - k: the scalar
+    *[T: NumberBase[T]](a: Matrix2[T], k: T) -> Matrix2[T] is
+        let (rows, columns) = a.lengths
+        let result = _CELLS[T](rows * columns, T.zero)
+
+        if let ca: ARRAY[T] = a.elements then
+
+            for i in 0..rows * columns do
+                result[i] = ca[i] * k
+            od
+        else
+            for r in 0..rows do
+                for c in 0..columns do
+                    result[r * columns + c] = a[r, c] * k
+                od
+            od
+        fi
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The matrix with each element multiplied by `k`.
+    ///
+    /// - k: the scalar
+    /// - a: the matrix
+    *[T: NumberBase[T]](k: T, a: Matrix2[T]) -> Matrix2[T] is
+        let (rows, columns) = a.lengths
+        let result = _CELLS[T](rows * columns, T.zero)
+
+        if let ca: ARRAY[T] = a.elements then
+
+            for i in 0..rows * columns do
+                result[i] = k * ca[i]
+            od
+        else
+            for r in 0..rows do
+                for c in 0..columns do
+                    result[r * columns + c] = k * a[r, c]
+                od
+            od
+        fi
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The matrix with each element divided by `k`, as the element type
+    /// divides: an integer matrix's elements are truncated.
+    ///
+    /// - a: the matrix
+    /// - k: the scalar
+    /[T: NumberBase[T]](a: Matrix2[T], k: T) -> Matrix2[T] is
+        let (rows, columns) = a.lengths
+        let result = _CELLS[T](rows * columns, T.zero)
+
+        if let ca: ARRAY[T] = a.elements then
+
+            for i in 0..rows * columns do
+                result[i] = ca[i] / k
+            od
+        else
+            for r in 0..rows do
+                for c in 0..columns do
+                    result[r * columns + c] = a[r, c] / k
+                od
+            od
+        fi
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The matrix product: element `[i, j]` is the dot product of row `i`
+    /// of `a` and column `j` of `b`. The order in which each element's
+    /// products are summed isn't specified. Throws unless `a` has as many
+    /// columns as `b` has rows.
+    ///
+    /// - a: the left matrix
+    /// - b: the right matrix
+    *[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
+        let (rows, inner) = a.lengths
+        let (b_rows, columns) = b.lengths
+
+        if inner != b_rows then
+            _SHAPES.throw_product(rows, inner, b_rows, columns)
+        fi
+
+        let result = _CELLS[T](rows * columns, T.zero)
+
+        if let ca: ARRAY[T] = a.elements, cb: ARRAY[T] = b.elements then
+
+            for i in 0..rows do
+                for k in 0..inner do
+                    let aik = ca[i * inner + k]
+
+                    for j in 0..columns do
+                        result[i * columns + j] = result[i * columns + j] + aik * cb[k * columns + j]
+                    od
+                od
+            od
+        else
+            for i in 0..rows do
+                for k in 0..inner do
+                    let aik = a[i, k]
+
+                    for j in 0..columns do
+                        result[i * columns + j] = result[i * columns + j] + aik * b[k, j]
+                    od
+                od
+            od
+        fi
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The product of a matrix and a column vector: element `i` is the dot
+    /// product of row `i` of `a` and `v`. The order in which the products
+    /// are summed isn't specified. Throws unless `v` has as many elements as
+    /// `a` has columns.
+    ///
+    /// - a: the matrix
+    /// - v: the vector
+    *[T: NumberBase[T]](a: Matrix2[T], v: T[]) -> T[] is
+        let (rows, columns) = a.lengths
+
+        if v.count != columns then
+            _SHAPES.throw_product(rows, columns, v.count, 1)
+        fi
+
+        let result = _CELLS[T](rows, T.zero)
+
+        if let ca: ARRAY[T] = a.elements, fv: ARRAY[T] = v then
+
+            for i in 0..rows do
+                let sum mut = T.zero
+
+                for k in 0..columns do
+                    sum = sum + ca[i * columns + k] * fv[k]
+                od
+
+                result[i] = sum
+            od
+        else
+            for i in 0..rows do
+                let sum mut = T.zero
+
+                for k in 0..columns do
+                    sum = sum + a[i, k] * v[k]
+                od
+
+                result[i] = sum
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The product of a row vector and a matrix: element `j` is the dot
+    /// product of `v` and column `j` of `a`. The order in which the products
+    /// are summed isn't specified. Throws unless `v` has as many elements as
+    /// `a` has rows.
+    ///
+    /// - v: the vector
+    /// - a: the matrix
+    *[T: NumberBase[T]](v: T[], a: Matrix2[T]) -> T[] is
+        let (rows, columns) = a.lengths
+
+        if v.count != rows then
+            _SHAPES.throw_product(1, v.count, rows, columns)
+        fi
+
+        let result = _CELLS[T](columns, T.zero)
+
+        if let fv: ARRAY[T] = v, ca: ARRAY[T] = a.elements then
+
+            for k in 0..rows do
+                let vk = fv[k]
+
+                for j in 0..columns do
+                    result[j] = result[j] + vk * ca[k * columns + j]
+                od
+            od
+        else
+            for k in 0..rows do
+                let vk = v[k]
+
+                for j in 0..columns do
+                    result[j] = result[j] + vk * a[k, j]
+                od
+            od
+        fi
+
+        return result.array
+    si
+
+    /// The Kronecker product: each element of `a` multiplied by the whole of
+    /// `b`, laid out in `a`'s place. An `m` by `n` and a `p` by `q` matrix
+    /// give an `m * p` by `n * q` one.
+    ///
+    /// - a: the left matrix
+    /// - b: the right matrix
+    ⊗[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
+        let (a_rows, a_columns) = a.lengths
+        let (b_rows, b_columns) = b.lengths
+        let rows = a_rows * b_rows
+        let columns = a_columns * b_columns
+        let result = _CELLS[T](rows * columns, T.zero)
+
+        for i in 0..a_rows do
+            for j in 0..a_columns do
+                let aij = a[i, j]
+
+                for k in 0..b_rows do
+                    for l in 0..b_columns do
+                        result[(i * b_rows + k) * columns + j * b_columns + l] = aij * b[k, l]
+                    od
+                od
+            od
+        od
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The square matrix `a` raised to the power `n`, by repeated squaring:
+    /// `a ** 0` is the identity. Throws if `a` isn't square or `n` is
+    /// negative.
+    ///
+    /// - a: the matrix
+    /// - n: the power
+    **[T: NumberBase[T]](a: Matrix2[T], n: int) -> Matrix2[T] is
+        let size = _SHAPES.square("**", a)
+
+        if n < 0 then
+            _SHAPES.throw_negative_power(n)
+        fi
+
+        let result mut = identity[T](size)
+        let base mut = a
+        let remaining mut = n
+
+        while remaining > 0 do
+            if remaining % 2 == 1 then
+                result = result * base
+            fi
+
+            remaining = remaining / 2
+
+            if remaining > 0 then
+                base = base * base
+            fi
+        od
+
+        return result
+    si
+
+    /// The `n` by `n` identity matrix: one on the diagonal and zero
+    /// elsewhere. The element type comes from the context, as in
+    /// `let i: double[,] = identity(3)`, or is given: `identity[int](3)`.
+    /// Throws if `n` is negative.
+    ///
+    /// - n: the number of rows and columns
+    identity[T: NumberBase[T]](n: int) -> Matrix2[T] is
+        if n < 0 then
+            _SHAPES.throw_negative_size(n)
+        fi
+
+        let one = T.one
+        let result = _CELLS[T](n * n, T.zero)
+
+        for i in 0..n do
+            result[i * n + i] = one
+        od
+
+        return result.matrix(n, n)
+    si
+
+    /// The sum of the square matrix's diagonal. The order in which the
+    /// elements are summed isn't specified. Throws if `a` isn't square.
+    ///
+    /// - a: the matrix
+    trace[T: NumberBase[T]](a: Matrix2[T]) -> T is
+        let n = _SHAPES.square("trace", a)
+        let sum mut = T.zero
+
+        for i in 0..n do
+            sum = sum + a[i, i]
+        od
+
+        return sum
+    si
+
+    /// The determinant of the square matrix, by fraction-free elimination: it
+    /// is exact for the integer types, where every division it makes is
+    /// exact, and ordinary elimination for the others. The determinant of a
+    /// matrix with no rows is one. Throws if `a` isn't square.
+    ///
+    /// - a: the matrix
+    determinant[T: NumberBase[T]](a: Matrix2[T]) -> T is
+        let n = _SHAPES.square("determinant", a)
+        let zero = T.zero
+        let work = _CELLS[T](n * n, zero)
+
+        for r in 0..n do
+            for c in 0..n do
+                work[r * n + c] = a[r, c]
+            od
+        od
+
+        let sign mut = T.one
+        let previous mut = T.one
+
+        for k in 0..n - 1 do
+            if work[k * n + k] =~ zero then
+                let swap mut = -1
+
+                for r in k + 1..n do
+                    if swap < 0 /\ !(work[r * n + k] =~ zero) then
+                        swap = r
+                    fi
+                od
+
+                if swap < 0 then
+                    return zero
+                fi
+
+                work.swap_rows(k, swap, n)
+                sign = zero - sign
+            fi
+
+            let pivot = work[k * n + k]
+
+            for i in k + 1..n do
+                let below = work[i * n + k]
+
+                for j in k + 1..n do
+                    work[i * n + j] = (work[i * n + j] * pivot - below * work[k * n + j]) / previous
+                od
+            od
+
+            previous = pivot
+        od
+
+        if n == 0 then
+            return T.one
+        fi
+
+        return sign * work[n * n - 1]
+    si
+
+    /// The inverse of the square matrix, by Gauss-Jordan elimination with
+    /// partial pivoting. Throws if `a` isn't square or is singular.
+    ///
+    /// - a: the matrix
+    inverse(a: Matrix2[double]) -> Matrix2[double] => _ELIMINATION.inverse(a, (x: double) => Ghul.Math.abs(x))
+
+    /// The inverse of the square matrix, by Gauss-Jordan elimination with
+    /// partial pivoting. Throws if `a` isn't square or is singular.
+    ///
+    /// - a: the matrix
+    inverse(a: Matrix2[single]) -> Matrix2[single] => _ELIMINATION.inverse(a, (x: single) => double(Ghul.Math.abs(x)))
+
+    /// The `x` for which `a * x` is `b`, by Gauss-Jordan elimination with
+    /// partial pivoting. Throws if `a` isn't square, is singular, or has a
+    /// different number of rows from the length of `b`.
+    ///
+    /// - a: the matrix of coefficients
+    /// - b: the right-hand side
+    solve(a: Matrix2[double], b: double[]) -> double[] => _ELIMINATION.solve(a, b, (x: double) => Ghul.Math.abs(x))
+
+    /// The `x` for which `a * x` is `b`, by Gauss-Jordan elimination with
+    /// partial pivoting. Throws if `a` isn't square, is singular, or has a
+    /// different number of rows from the length of `b`.
+    ///
+    /// - a: the matrix of coefficients
+    /// - b: the right-hand side
+    solve(a: Matrix2[single], b: single[]) -> single[] => _ELIMINATION.solve(a, b, (x: single) => double(Ghul.Math.abs(x)))
+
+    /// The matrix `x` for which `a * x` is `b`, solving for each column of
+    /// `b` at once, by Gauss-Jordan elimination with partial pivoting. Throws
+    /// if `a` isn't square, is singular, or has a different number of rows
+    /// from `b`.
+    ///
+    /// - a: the matrix of coefficients
+    /// - b: the right-hand sides, one to a column
+    solve(a: Matrix2[double], b: Matrix2[double]) -> Matrix2[double] => _ELIMINATION.solve(a, b, (x: double) => Ghul.Math.abs(x))
+
+    /// The matrix `x` for which `a * x` is `b`, solving for each column of
+    /// `b` at once, by Gauss-Jordan elimination with partial pivoting. Throws
+    /// if `a` isn't square, is singular, or has a different number of rows
+    /// from `b`.
+    ///
+    /// - a: the matrix of coefficients
+    /// - b: the right-hand sides, one to a column
+    solve(a: Matrix2[single], b: Matrix2[single]) -> Matrix2[single] => _ELIMINATION.solve(a, b, (x: single) => double(Ghul.Math.abs(x)))
+
+    /// The inverse of the square matrix, by Gauss-Jordan elimination with
+    /// partial pivoting. Throws if `a` isn't square or is singular. .NET only.
+    ///
+    /// - a: the matrix
+    @IF.dotnet()
+    inverse(a: Matrix2[decimal]) -> Matrix2[decimal] => _ELIMINATION.inverse(a, (x: decimal) => double(System.Math.abs(x)))
+
+    /// The `x` for which `a * x` is `b`, by Gauss-Jordan elimination with
+    /// partial pivoting. Throws if `a` isn't square, is singular, or has a
+    /// different number of rows from the length of `b`. .NET only.
+    ///
+    /// - a: the matrix of coefficients
+    /// - b: the right-hand side
+    @IF.dotnet()
+    solve(a: Matrix2[decimal], b: decimal[]) -> decimal[] => _ELIMINATION.solve(a, b, (x: decimal) => double(System.Math.abs(x)))
+
+    /// The matrix `x` for which `a * x` is `b`, solving for each column of
+    /// `b` at once, by Gauss-Jordan elimination with partial pivoting. Throws
+    /// if `a` isn't square, is singular, or has a different number of rows
+    /// from `b`. .NET only.
+    ///
+    /// - a: the matrix of coefficients
+    /// - b: the right-hand sides, one to a column
+    @IF.dotnet()
+    solve(a: Matrix2[decimal], b: Matrix2[decimal]) -> Matrix2[decimal] => _ELIMINATION.solve(a, b, (x: decimal) => double(System.Math.abs(x)))
+
+    /// The inverse of the square matrix, by Gauss-Jordan elimination with
+    /// partial pivoting. Throws if `a` isn't square or is singular. .NET only.
+    ///
+    /// - a: the matrix
+    @IF.dotnet()
+    inverse(a: Matrix2[complex]) -> Matrix2[complex] => _ELIMINATION.inverse(a, (x: complex) => x.magnitude)
+
+    /// The `x` for which `a * x` is `b`, by Gauss-Jordan elimination with
+    /// partial pivoting. Throws if `a` isn't square, is singular, or has a
+    /// different number of rows from the length of `b`. .NET only.
+    ///
+    /// - a: the matrix of coefficients
+    /// - b: the right-hand side
+    @IF.dotnet()
+    solve(a: Matrix2[complex], b: complex[]) -> complex[] => _ELIMINATION.solve(a, b, (x: complex) => x.magnitude)
+
+    /// The matrix `x` for which `a * x` is `b`, solving for each column of
+    /// `b` at once, by Gauss-Jordan elimination with partial pivoting. Throws
+    /// if `a` isn't square, is singular, or has a different number of rows
+    /// from `b`. .NET only.
+    ///
+    /// - a: the matrix of coefficients
+    /// - b: the right-hand sides, one to a column
+    @IF.dotnet()
+    solve(a: Matrix2[complex], b: Matrix2[complex]) -> Matrix2[complex] => _ELIMINATION.solve(a, b, (x: complex) => x.magnitude)
+
+    // Gauss-Jordan elimination over a working copy, for the element types
+    // with exact or floating-point division. `magnitude` chooses the pivot:
+    // the largest in each column.
+    class _ELIMINATION is
+        init() is si
+
+        inverse[T: NumberBase[T]](a: Matrix2[T], magnitude: (T) -> double) -> Matrix2[T] static is
+            let n = _SHAPES.square("inverse", a)
+
+            return eliminate(a, identity[T](n), magnitude)
+        si
+
+        solve[T: NumberBase[T]](a: Matrix2[T], b: T[], magnitude: (T) -> double) -> T[] static is
+            let n = b.count
+            let right = _CELLS[T](n, T.zero)
+
+            for i in 0..n do
+                right[i] = b[i]
+            od
+
+            let x = eliminate(a, right.matrix(n, 1), magnitude)
+            let result = _CELLS[T](n, T.zero)
+
+            for i in 0..n do
+                result[i] = x[i, 0]
+            od
+
+            return result.array
+        si
+
+        solve[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T], magnitude: (T) -> double) -> Matrix2[T] static => eliminate(a, b, magnitude)
+
+        eliminate[T: NumberBase[T]](a: Matrix2[T], right: Matrix2[T], magnitude: (T) -> double) -> Matrix2[T] static is
+            let n = _SHAPES.square("solve", a)
+            let (right_rows, m) = right.lengths
+
+            if right_rows != n then
+                _SHAPES.throw_product(n, n, right_rows, m)
+            fi
+
+            let width = n + m
+            let zero = T.zero
+            let work = _CELLS[T](n * width, zero)
+
+            for r in 0..n do
+                for c in 0..n do
+                    work[r * width + c] = a[r, c]
+                od
+
+                for c in 0..m do
+                    work[r * width + n + c] = right[r, c]
+                od
+            od
+
+            for k in 0..n do
+                let best mut = k
+                let largest mut = magnitude(work[k * width + k])
+
+                for r in k + 1..n do
+                    let size = magnitude(work[r * width + k])
+
+                    if size > largest then
+                        best = r
+                        largest = size
+                    fi
+                od
+
+                if largest == 0.0 then
+                    _SHAPES.throw_singular()
+                fi
+
+                if best != k then
+                    work.swap_rows(k, best, width)
+                fi
+
+                let pivot = work[k * width + k]
+
+                for c in k..width do
+                    work[k * width + c] = work[k * width + c] / pivot
+                od
+
+                for r in 0..n do
+                    if r != k then
+                        let factor = work[r * width + k]
+
+                        for c in k..width do
+                            work[r * width + c] = work[r * width + c] - factor * work[k * width + c]
+                        od
+                    fi
+                od
+            od
+
+            let result = _CELLS[T](n * m, zero)
+
+            for r in 0..n do
+                for c in 0..m do
+                    result[r * m + c] = work[r * width + n + c]
+                od
+            od
+
+            return result.matrix(n, m)
+        si
+    si
+
+    // The shape checks. Each throw_ function is called only where its check
+    // has failed, so it always throws.
+    class _SHAPES is
+        init() is si
+
+        same_length[T](operator: string, a: T[], b: T[]) -> int static is
+            let n = a.count
+            let other = b.count
+
+            if other != n then
+                throw_lengths(operator, n, other)
+            fi
+
+            return n
+        si
+
+        same_shape[T](operator: string, a: Matrix2[T], b: Matrix2[T]) -> (rows: int, columns: int) static is
+            let (rows, columns) = a.lengths
+            let (other_rows, other_columns) = b.lengths
+
+            if other_rows != rows \/ other_columns != columns then
+                throw_shapes(operator, rows, columns, other_rows, other_columns)
+            fi
+
+            return (rows = rows, columns = columns)
+        si
+
+        square[T](operation: string, a: Matrix2[T]) -> int static is
+            let (rows, columns) = a.lengths
+
+            if rows != columns then
+                throw_not_square(operation, rows, columns)
+            fi
+
+            return rows
+        si
+
+        throw_lengths(operator: string, left: int, right: int) static is
+            throw Ghul.ArgumentException("the operands of {operator} have lengths {left} and {right}: they must be the same length")
+        si
+
+        throw_shapes(operator: string, rows: int, columns: int, other_rows: int, other_columns: int) static is
+            throw Ghul.ArgumentException("the operands of {operator} are {rows} by {columns} and {other_rows} by {other_columns}: they must be the same shape")
+        si
+
+        throw_product(rows: int, inner: int, other_rows: int, other_columns: int) static is
+            throw Ghul.ArgumentException("a {rows} by {inner} matrix can't multiply a {other_rows} by {other_columns} one: the left needs as many columns as the right has rows")
+        si
+
+        throw_not_square(operation: string, rows: int, columns: int) static is
+            throw Ghul.ArgumentException("{operation} needs a square matrix, and this one is {rows} by {columns}")
+        si
+
+        throw_negative_power(n: int) static is
+            throw Ghul.ArgumentOutOfRangeException("n", "{n} is not a matrix power: it is below zero")
+        si
+
+        throw_negative_size(n: int) static is
+            throw Ghul.ArgumentOutOfRangeException("n", "{n} is not a matrix size: it is below zero")
+        si
+
+        throw_singular() static is
+            throw Ghul.ArgumentException("the matrix is singular, so it has no inverse and the system has no single solution")
+        si
+    si
+
+    // A fresh array of `count` elements, all `fill` until written, which
+    // becomes a result's storage without being copied, except on .NET.
+    class _CELLS[T] is
+        @IF.dotnet()
+        _list: LIST[T]
+
+        @IF.not.dotnet()
+        _array: ARRAY[T]
+
+        @IF.dotnet()
+        init(count: int, fill: T) is
+            _list = LIST[T](count)
+
+            for i in 0..count do
+                _list.add(fill)
+            od
+        si
+
+        @IF.not.dotnet()
+        init(count: int, fill: T) is
+            _array = Ghul._array_new[T](count)
+
+            for i in 0..count do
+                Ghul._array_set(_array, i, fill)
+            od
+        si
+
+        @IF.dotnet()
+        [index: int]: T => _list[index], = value is _list[index] = value; si
+
+        @IF.not.dotnet()
+        [index: int]: T => _array[index], = value is Ghul._array_set(_array, index, value); si
+
+        @IF.dotnet()
+        array: ARRAY[T] => _list.to_array()
+
+        @IF.not.dotnet()
+        array: ARRAY[T] => _array
+
+        matrix(rows: int, columns: int) -> Matrix2[T] => ARRAY_2[T](_ARRAY_2_CELLS[T](array, rows, columns))
+
+        swap_rows(first: int, second: int, width: int) is
+            for c in 0..width do
+                let held = self[first * width + c]
+
+                self[first * width + c] = self[second * width + c]
+                self[second * width + c] = held
+            od
+        si
+    si
+si

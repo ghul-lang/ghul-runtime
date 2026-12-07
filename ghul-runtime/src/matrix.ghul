@@ -246,6 +246,21 @@ namespace Collections is
             _array = array
         si
 
+        // An array that keeps `cells` as its elements rather than copying
+        // them, for a result built element by element that nothing else
+        // holds.
+        init(cells: _ARRAY_2_CELLS[T]) is
+            super.init(cells.array, 0, cells.rows, cells.columns)
+
+            _height = cells.rows
+            _width = cells.columns
+
+            _array = cells.array
+        si
+
+        /// Every element, row by row, as an array.
+        elements: Iterable[T] => _array
+
         /// Row `row`, as a view of the elements it holds. Throws if `row` is
         /// out of range.
         [row: int]: T[] pure => _MATRIX_EXTENTS.row_of(_array, row, _height, _width)
@@ -313,6 +328,11 @@ namespace Collections is
 
             _store = store
         si
+
+        /// Every element, row by row, as a view that shows later changes to
+        /// them.
+        @IF.not.dotnet()
+        elements: Iterable[T] => _store
 
         /// Row `row`, as a view of the elements it holds, which shows later
         /// changes to them. Throws if `row` is out of range.
@@ -594,6 +614,19 @@ namespace Collections is
             fi
 
             return (plane * _height + row) * _width + column
+        si
+    si
+
+    // The elements of a two-dimensional array, row by row, with its extents.
+    class _ARRAY_2_CELLS[T] is
+        array: ARRAY[T]
+        rows: int
+        columns: int
+
+        init(array: ARRAY[T], rows: int, columns: int) is
+            self.array = array
+            self.rows = rows
+            self.columns = columns
         si
     si
 

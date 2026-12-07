@@ -1,0 +1,20 @@
+[5, 7, 9] [-3, -3, -3] [4, 10, 18] [-1, -2, -3] [2, 4, 6] [3, 6, 9] [2, 2, 3]
+32 32 [5, 7, 9] [[1, 10], [2, 20], [3, 30]]
+[[6, 8], [10, 12]] [[-4, -4], [-4, -4]] [[5, 12], [21, 32]] [[-1, -2], [-3, -4]] [[10, 20], [30, 40]] [[2, 4], [6, 8]] [[2, 3], [3, 4]]
+[[19, 22], [43, 50]] [[19, 22], [43, 50]] [[5, 11], [11, 25]] [3, 7] [4, 6]
+[[1, 0, 2, 0], [0, 1, 0, 2], [3, 0, 4, 0], [0, 3, 0, 4]]
+[[1, 0], [0, 1]] [[1, 2], [3, 4]] [[1069, 1558], [2337, 3406]]
+5 -2 1
+0 12586269025
+0 1 0
+0.6000 -0.7000 -0.2000 0.4000
+1.0000 0.0000 0.0000 1.0000
+2.0000 3.0000 -1.0000
+2.0000 3.0000 -1.0000
+[[0.5, 0], [0, 0.25]] 8
+refused: the operands of + have lengths 3 and 2: they must be the same length
+refused: the operands of + are 2 by 2 and 3 by 3: they must be the same shape
+refused: a 2 by 2 matrix can't multiply a 3 by 3 one: the left needs as many columns as the right has rows
+refused: trace needs a square matrix, and this one is 1 by 3
+refused: -1 is not a matrix power: it is below zero
+refused: the matrix is singular, so it has no inverse and the system has no single solution
