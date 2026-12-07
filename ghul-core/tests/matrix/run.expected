@@ -7,3 +7,7 @@
 4 (2, 1, 2)
 .#..
 refused refused
+3 [9, 6] 5 7 15
+[[1, 4], [2, 5], [9, 6]] (3, 2) 9 1 4 2 5 9 6
+true true [9, 6]
+[[a, c], [b, d]] refused refused

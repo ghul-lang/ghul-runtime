@@ -15,6 +15,16 @@ namespace Collections is
 
         /// The element in `row` at `column`. Throws if either is out of range.
         [row: int, column: int]: T => self[row][column]
+
+        /// The columns, in order: column `j` holds the element at `j` of each
+        /// row. Each column is a read-only view, not a copy, so it shows later
+        /// changes to the matrix.
+        columns: List[T[]] => _MATRIX_COLUMNS[T](self)
+
+        /// The transpose: row `i` is column `i` of this matrix, so `[i, j]`
+        /// reads `self[j, i]`. A read-only view, not a copy, so it shows later
+        /// changes to the matrix; `ARRAY_2(m.transpose)` copies it.
+        transpose: Matrix2[T] => _MATRIX_TRANSPOSE[T](self)
     si
 
     /// A read-only three-dimensional array: planes of equal shape. It is a
@@ -101,35 +111,97 @@ namespace Collections is
 
         /// Whether `other` has the same extents and equal elements in the same
         /// places.
-        =~(other: Matrix2[T]) -> bool pure is
-            let (rows, columns) = other.lengths
-
-            if rows != _rows \/ columns != _columns then
-                return false
-            fi
-
-            for row in 0.._rows do
-                for column in 0.._columns do
-                    if !(self[row, column] =~ other[row, column]) then
-                        return false
-                    fi
-                od
-            od
-
-            return true
-        si
+        =~(other: Matrix2[T]) -> bool pure => _MATRIX_EXTENTS.equal(self, other)
 
         /// A hash of the extents and the elements, alike for matrices that are
         /// equal.
-        get_hash_code() -> int is
-            let hash mut = _rows * 31 + _columns
+        get_hash_code() -> int => _MATRIX_EXTENTS.hash(self)
+    si
 
-            for element in elements do
-                hash = hash * 31 + (if (cast object?(element))? then element.get_hash_code() else 0 fi)
-            od
+    // The transpose of `matrix`, read through its two-index indexer, so it is
+    // right for any implementation of `Matrix2`.
+    class _MATRIX_TRANSPOSE[T]: Matrix2[T] is
+        _matrix: Matrix2[T]
 
-            return hash
+        init(matrix: Matrix2[T]) is
+            _matrix = matrix
         si
+
+        lengths: (rows: int, columns: int) is
+            let (rows, columns) = _matrix.lengths
+
+            return (rows = columns, columns = rows)
+        si
+
+        count: int => _matrix.lengths.columns
+
+        elements: Iterable[T] => _matrix.columns |> flat_map(column => column)
+
+        [row: int]: T[] pure is
+            _MATRIX_EXTENTS.check_index(row, count, "row")
+
+            return _MATRIX_COLUMN[T](_matrix, row)
+        si
+
+        [row: int, column: int]: T is
+            let (rows, columns) = lengths
+
+            if uint(row) >= uint(rows) \/ uint(column) >= uint(columns) then
+                _MATRIX_EXTENTS.throw_out_of_range(row, column, rows, columns)
+            fi
+
+            return _matrix[column, row]
+        si
+
+        columns: List[T[]] => _matrix
+
+        transpose: Matrix2[T] => _matrix
+
+        iterator: Iterator[T[]] => LIST_SLICE_ITERATOR[T[]](self, 0, count)
+
+        =~(other: Matrix2[T]) -> bool pure => _MATRIX_EXTENTS.equal(self, other)
+
+        get_hash_code() -> int => _MATRIX_EXTENTS.hash(self)
+    si
+
+    // The columns of `matrix`, each made when it is read.
+    class _MATRIX_COLUMNS[T]: List[T[]], KnownCount is
+        _matrix: Matrix2[T]
+
+        init(matrix: Matrix2[T]) is
+            _matrix = matrix
+        si
+
+        count: int => _matrix.lengths.columns
+
+        known_count: int? => count
+
+        [column: int]: T[] pure is
+            _MATRIX_EXTENTS.check_index(column, count, "column")
+
+            return _MATRIX_COLUMN[T](_matrix, column)
+        si
+
+        iterator: Iterator[T[]] => LIST_SLICE_ITERATOR[T[]](self, 0, count)
+    si
+
+    // Column `column` of `matrix`: the element at `column` of each row.
+    class _MATRIX_COLUMN[T]: List[T], KnownCount is
+        _matrix: Matrix2[T]
+        _column: int
+
+        init(matrix: Matrix2[T], column: int) is
+            _matrix = matrix
+            _column = column
+        si
+
+        count: int => _matrix.lengths.rows
+
+        known_count: int? => count
+
+        [row: int]: T pure => _matrix[row, _column]
+
+        iterator: Iterator[T] => LIST_SLICE_ITERATOR[T](self, 0, count)
     si
 
     /// A read-only two-dimensional array, which an array literal of rows
@@ -536,6 +608,40 @@ namespace Collections is
 
         @IF.not.dotnet()
         store_of[T](cells: LIST[T]) -> ARRAY[T] static => cells.to_array()
+
+        // Whether `left` and `right` have the same extents and equal elements
+        // in the same places.
+        equal[T](left: Matrix2[T], right: Matrix2[T]) -> bool static pure is
+            let (rows, columns) = left.lengths
+            let (other_rows, other_columns) = right.lengths
+
+            if rows != other_rows \/ columns != other_columns then
+                return false
+            fi
+
+            for row in 0..rows do
+                for column in 0..columns do
+                    if !(left[row, column] =~ right[row, column]) then
+                        return false
+                    fi
+                od
+            od
+
+            return true
+        si
+
+        // A hash of the extents and the elements of `matrix`, alike for
+        // matrices that are equal.
+        hash[T](matrix: Matrix2[T]) -> int static is
+            let (rows, columns) = matrix.lengths
+            let result mut = rows * 31 + columns
+
+            for element in matrix.elements do
+                result = result * 31 + (if (cast object?(element))? then element.get_hash_code() else 0 fi)
+            od
+
+            return result
+        si
 
         check(extents: int[]) static is
             for extent in extents do
