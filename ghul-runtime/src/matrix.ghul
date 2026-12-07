@@ -211,6 +211,12 @@ namespace Collections is
         _height: int
         _width: int
 
+        /// The number of rows and the number of columns.
+        lengths: (rows: int, columns: int) => (rows = _height, columns = _width)
+
+        /// The number of rows.
+        count: int => _height
+
         /// An array copied from `rows`, which must all be the same length.
         /// Throws if they aren't.
         ///
@@ -281,6 +287,12 @@ namespace Collections is
         _store: ARRAY[T]
         _height: int
         _width: int
+
+        /// The number of rows and the number of columns.
+        lengths: (rows: int, columns: int) => (rows = _height, columns = _width)
+
+        /// The number of rows.
+        count: int => _height
 
         /// A matrix copied from `rows`, which must all be the same length.
         /// Throws if they aren't.
@@ -467,6 +479,13 @@ namespace Collections is
         _height: int
         _width: int
 
+        /// The number of planes, the number of rows in each and the number of
+        /// columns in each row.
+        lengths: (planes: int, rows: int, columns: int) => (planes = _depth, rows = _height, columns = _width)
+
+        /// The number of planes.
+        count: int => _depth
+
         /// An array copied from `planes`, which must all have the same shape.
         /// Throws if they don't.
         ///
@@ -542,6 +561,13 @@ namespace Collections is
         _depth: int
         _height: int
         _width: int
+
+        /// The number of planes, the number of rows in each and the number of
+        /// columns in each row.
+        lengths: (planes: int, rows: int, columns: int) => (planes = _depth, rows = _height, columns = _width)
+
+        /// The number of planes.
+        count: int => _depth
 
         /// A matrix copied from `planes`, which must all have the same shape.
         /// Throws if they don't.
