@@ -1,0 +1,15 @@
+[14, 0, 7, 0, 0] 5 7 21 [15, 1, 8, 1, 1]
+[1, 2, 3] [1, 2, 3, 40] [] 0 1 2 3 40
+false true false 1
+true true true false false
+true true
+14 5
+refused: a vector of 3 needs 3 elements, and the source has only 2
+refused: -1 is not a vector length: it is below zero
+refused: 5 is not an index of a vector of 5
+refused: -1 is not an index of a vector of 5
+[5, 7, 9] [-3, -3, -3] [4, 10, 18] [-1, -2, -3] [2, 4, 6] [2, 4, 6] [2, 2.5, 3] 32 32 [5, 7, 9] 32
+true true [[4, 5, 6], [8, 10, 12], [12, 15, 18]]
+[1, 4, 9] [1, 4, 9] [1, 4, 9] [1, 4, 9] true
+refused: the operands of + have lengths 3 and 2: they must be the same length
+refused: a 3 by 3 matrix can't multiply a 2 by 1 one: the left needs as many columns as the right has rows

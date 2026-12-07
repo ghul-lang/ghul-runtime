@@ -13,7 +13,8 @@ namespace Ghul.LinearAlgebra is
     // each loop that reads elements runs to its end. Where the operands are
     // arrays or two-dimensional arrays, a loop reads their storage directly;
     // otherwise it reads through the list or matrix interface. A matrix's
-    // storage is flat when its `elements` is an array.
+    // storage is flat when its `elements` is an array, and a VECTOR's is
+    // flat except on .NET.
 
     /// The element-wise sum of two vectors. Throws if their lengths differ.
     ///
@@ -21,29 +22,10 @@ namespace Ghul.LinearAlgebra is
     /// - b: the right vector
     +[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
         if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
-            let n = fa.count
-
-            if fb.count != n then
-                _SHAPES.throw_lengths("+", n, fb.count)
-            fi
-
-            let result = _CELLS[T].for_overwrite(n, T.zero)
-
-            for i in 0..n do
-                result[i] = fa[i] + fb[i]
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.add(fa, fb)
         fi
 
-        let n = _SHAPES.same_length("+", a, b)
-        let result = _CELLS[T].for_overwrite(n, T.zero)
-
-        for i in 0..n do
-            result[i] = a[i] + b[i]
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.add(a, b)
     si
 
     /// The element-wise difference of two vectors. Throws if their lengths
@@ -53,29 +35,10 @@ namespace Ghul.LinearAlgebra is
     /// - b: the right vector
     -[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
         if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
-            let n = fa.count
-
-            if fb.count != n then
-                _SHAPES.throw_lengths("-", n, fb.count)
-            fi
-
-            let result = _CELLS[T].for_overwrite(n, T.zero)
-
-            for i in 0..n do
-                result[i] = fa[i] - fb[i]
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.subtract(fa, fb)
         fi
 
-        let n = _SHAPES.same_length("-", a, b)
-        let result = _CELLS[T].for_overwrite(n, T.zero)
-
-        for i in 0..n do
-            result[i] = a[i] - b[i]
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.subtract(a, b)
     si
 
     /// The element-wise (Hadamard) product of two vectors. Throws if their
@@ -85,56 +48,21 @@ namespace Ghul.LinearAlgebra is
     /// - b: the right vector
     ⊙[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
         if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
-            let n = fa.count
-
-            if fb.count != n then
-                _SHAPES.throw_lengths("⊙", n, fb.count)
-            fi
-
-            let result = _CELLS[T].for_overwrite(n, T.zero)
-
-            for i in 0..n do
-                result[i] = fa[i] * fb[i]
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.hadamard(fa, fb)
         fi
 
-        let n = _SHAPES.same_length("⊙", a, b)
-        let result = _CELLS[T].for_overwrite(n, T.zero)
-
-        for i in 0..n do
-            result[i] = a[i] * b[i]
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.hadamard(a, b)
     si
 
     /// The vector with each element negated.
     ///
     /// - a: the vector
     -[T: NumberBase[T]](a: T[]) -> T[] is
-        let zero = T.zero
-
         if let fa: ARRAY[T] = a then
-            let n = fa.count
-            let result = _CELLS[T].for_overwrite(n, T.zero)
-
-            for i in 0..n do
-                result[i] = zero - fa[i]
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.negate(fa)
         fi
 
-        let n = a.count
-        let result = _CELLS[T].for_overwrite(n, T.zero)
-
-        for i in 0..n do
-            result[i] = zero - a[i]
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.negate(a)
     si
 
     /// The vector with each element multiplied by `k`.
@@ -143,24 +71,10 @@ namespace Ghul.LinearAlgebra is
     /// - k: the scalar
     *[T: NumberBase[T]](a: T[], k: T) -> T[] is
         if let fa: ARRAY[T] = a then
-            let n = fa.count
-            let result = _CELLS[T].for_overwrite(n, T.zero)
-
-            for i in 0..n do
-                result[i] = fa[i] * k
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.scale(fa, k)
         fi
 
-        let n = a.count
-        let result = _CELLS[T].for_overwrite(n, T.zero)
-
-        for i in 0..n do
-            result[i] = a[i] * k
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.scale(a, k)
     si
 
     /// The vector with each element multiplied by `k`.
@@ -169,24 +83,10 @@ namespace Ghul.LinearAlgebra is
     /// - a: the vector
     *[T: NumberBase[T]](k: T, a: T[]) -> T[] is
         if let fa: ARRAY[T] = a then
-            let n = fa.count
-            let result = _CELLS[T].for_overwrite(n, T.zero)
-
-            for i in 0..n do
-                result[i] = k * fa[i]
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.scale(k, fa)
         fi
 
-        let n = a.count
-        let result = _CELLS[T].for_overwrite(n, T.zero)
-
-        for i in 0..n do
-            result[i] = k * a[i]
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.scale(k, a)
     si
 
     /// The vector with each element divided by `k`, as the element type
@@ -196,24 +96,10 @@ namespace Ghul.LinearAlgebra is
     /// - k: the scalar
     /[T: NumberBase[T]](a: T[], k: T) -> T[] is
         if let fa: ARRAY[T] = a then
-            let n = fa.count
-            let result = _CELLS[T].for_overwrite(n, T.zero)
-
-            for i in 0..n do
-                result[i] = fa[i] / k
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.divide(fa, k)
         fi
 
-        let n = a.count
-        let result = _CELLS[T].for_overwrite(n, T.zero)
-
-        for i in 0..n do
-            result[i] = a[i] / k
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.divide(a, k)
     si
 
     /// The dot product of two vectors: the sum of the products of their
@@ -223,29 +109,11 @@ namespace Ghul.LinearAlgebra is
     /// - a: the left vector
     /// - b: the right vector
     ⋅[T: NumberBase[T]](a: T[], b: T[]) -> T is
-        let sum mut = T.zero
-
         if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
-            let n = fa.count
-
-            if fb.count != n then
-                _SHAPES.throw_lengths("⋅", n, fb.count)
-            fi
-
-            for i in 0..n do
-                sum = sum + fa[i] * fb[i]
-            od
-
-            return sum
+            return _ARRAY_KERNELS.dot(fa, fb)
         fi
 
-        let n = _SHAPES.same_length("⋅", a, b)
-
-        for i in 0..n do
-            sum = sum + a[i] * b[i]
-        od
-
-        return sum
+        return _OTHER_OPERANDS.dot(a, b)
     si
 
     /// The outer product of two vectors: the matrix whose element `[i, j]`
@@ -543,37 +411,11 @@ namespace Ghul.LinearAlgebra is
             _SHAPES.throw_product(rows, columns, v.count, 1)
         fi
 
-        let result = _CELLS[T].for_overwrite(rows, T.zero)
-
         if let ca: ARRAY[T] = a.elements, fv: ARRAY[T] = v then
-            if ca.count != rows * columns \/ fv.count != columns then
-                _SHAPES.throw_product(rows, columns, fv.count, 1)
-            fi
-
-            for i in 0..rows do
-                let sum mut = T.zero
-
-                for k in 0..columns do
-                    sum = sum + ca[i * columns + k] * fv[k]
-                od
-
-                result[i] = sum
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.matrix_vector(ca, fv, rows, columns)
         fi
 
-        for i in 0..rows do
-            let sum mut = T.zero
-
-            for k in 0..columns do
-                sum = sum + a[i, k] * v[k]
-            od
-
-            result[i] = sum
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.matrix_vector(a, v, rows, columns)
     si
 
     /// The product of a row vector and a matrix: element `j` is the dot
@@ -590,33 +432,11 @@ namespace Ghul.LinearAlgebra is
             _SHAPES.throw_product(1, v.count, rows, columns)
         fi
 
-        let result = _CELLS[T](columns, T.zero)
-
         if let fv: ARRAY[T] = v, ca: ARRAY[T] = a.elements then
-            if fv.count != rows \/ ca.count != rows * columns then
-                _SHAPES.throw_product(1, fv.count, rows, columns)
-            fi
-
-            for k in 0..rows do
-                let vk = fv[k]
-
-                for j in 0..columns do
-                    result[j] = result[j] + vk * ca[k * columns + j]
-                od
-            od
-
-            return result.array
+            return _ARRAY_KERNELS.vector_matrix(fv, ca, rows, columns)
         fi
 
-        for k in 0..rows do
-            let vk = v[k]
-
-            for j in 0..columns do
-                result[j] = result[j] + vk * a[k, j]
-            od
-        od
-
-        return result.array
+        return _OTHER_OPERANDS.vector_matrix(v, a, rows, columns)
     si
 
     /// The Kronecker product: each element of `a` multiplied by the whole of
@@ -973,6 +793,361 @@ namespace Ghul.LinearAlgebra is
 
             return result.matrix(n, m)
         si
+    si
+
+    // Each vector operator's loop, and each matrix and vector product's,
+    // over flat storage. The operator's array path and _OTHER_OPERANDS
+    // both call it, so it is always inlined.
+    class _ARRAY_KERNELS is
+        init() is si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        add[T: NumberBase[T]](fa: ARRAY[T], fb: ARRAY[T]) -> T[] static is
+            let n = fa.count
+
+            if fb.count != n then
+                _SHAPES.throw_lengths("+", n, fb.count)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = fa[i] + fb[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        subtract[T: NumberBase[T]](fa: ARRAY[T], fb: ARRAY[T]) -> T[] static is
+            let n = fa.count
+
+            if fb.count != n then
+                _SHAPES.throw_lengths("-", n, fb.count)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = fa[i] - fb[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        hadamard[T: NumberBase[T]](fa: ARRAY[T], fb: ARRAY[T]) -> T[] static is
+            let n = fa.count
+
+            if fb.count != n then
+                _SHAPES.throw_lengths("⊙", n, fb.count)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = fa[i] * fb[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        negate[T: NumberBase[T]](fa: ARRAY[T]) -> T[] static is
+            let zero = T.zero
+
+            let n = fa.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = zero - fa[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        scale[T: NumberBase[T]](fa: ARRAY[T], k: T) -> T[] static is
+            let n = fa.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = fa[i] * k
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        scale[T: NumberBase[T]](k: T, fa: ARRAY[T]) -> T[] static is
+            let n = fa.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = k * fa[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        divide[T: NumberBase[T]](fa: ARRAY[T], k: T) -> T[] static is
+            let n = fa.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = fa[i] / k
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        dot[T: NumberBase[T]](fa: ARRAY[T], fb: ARRAY[T]) -> T static is
+            let sum mut = T.zero
+
+            let n = fa.count
+
+            if fb.count != n then
+                _SHAPES.throw_lengths("⋅", n, fb.count)
+            fi
+
+            for i in 0..n do
+                sum = sum + fa[i] * fb[i]
+            od
+
+            return sum
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        matrix_vector[T: NumberBase[T]](ca: ARRAY[T], fv: ARRAY[T], rows: int, columns: int) -> T[] static is
+            if ca.count != rows * columns \/ fv.count != columns then
+                _SHAPES.throw_product(rows, columns, fv.count, 1)
+            fi
+
+            let result = _CELLS[T].for_overwrite(rows, T.zero)
+
+            for i in 0..rows do
+                let sum mut = T.zero
+
+                for k in 0..columns do
+                    sum = sum + ca[i * columns + k] * fv[k]
+                od
+
+                result[i] = sum
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        vector_matrix[T: NumberBase[T]](fv: ARRAY[T], ca: ARRAY[T], rows: int, columns: int) -> T[] static is
+            if fv.count != rows \/ ca.count != rows * columns then
+                _SHAPES.throw_product(1, fv.count, rows, columns)
+            fi
+
+            let result = _CELLS[T](columns, T.zero)
+
+            for k in 0..rows do
+                let vk = fv[k]
+
+                for j in 0..columns do
+                    result[j] = result[j] + vk * ca[k * columns + j]
+                od
+            od
+
+            return result.array
+        si
+    si
+
+    // What each vector operator, and each product of a matrix and a vector,
+    // does when its operands are not all flat: where each is an array or a
+    // VECTOR, the array kernel runs on them, a VECTOR's being its storage;
+    // otherwise the loop reads through the list or matrix interface. None
+    // is inlined, so a caller that inlines an operator carries only a call
+    // for this beside the kernel.
+    class _OTHER_OPERANDS is
+        init() is si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        add[T: NumberBase[T]](a: T[], b: T[]) -> T[] static is
+            if let fa = flat(a), fb = flat(b) then
+                return _ARRAY_KERNELS.add(fa, fb)
+            fi
+
+            let n = _SHAPES.same_length("+", a, b)
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = a[i] + b[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        subtract[T: NumberBase[T]](a: T[], b: T[]) -> T[] static is
+            if let fa = flat(a), fb = flat(b) then
+                return _ARRAY_KERNELS.subtract(fa, fb)
+            fi
+
+            let n = _SHAPES.same_length("-", a, b)
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = a[i] - b[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        hadamard[T: NumberBase[T]](a: T[], b: T[]) -> T[] static is
+            if let fa = flat(a), fb = flat(b) then
+                return _ARRAY_KERNELS.hadamard(fa, fb)
+            fi
+
+            let n = _SHAPES.same_length("⊙", a, b)
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = a[i] * b[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        negate[T: NumberBase[T]](a: T[]) -> T[] static is
+            if let fa = vector(a) then
+                return _ARRAY_KERNELS.negate(fa)
+            fi
+
+            let zero = T.zero
+
+            let n = a.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = zero - a[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        scale[T: NumberBase[T]](a: T[], k: T) -> T[] static is
+            if let fa = vector(a) then
+                return _ARRAY_KERNELS.scale(fa, k)
+            fi
+
+            let n = a.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = a[i] * k
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        scale[T: NumberBase[T]](k: T, a: T[]) -> T[] static is
+            if let fa = vector(a) then
+                return _ARRAY_KERNELS.scale(k, fa)
+            fi
+
+            let n = a.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = k * a[i]
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        divide[T: NumberBase[T]](a: T[], k: T) -> T[] static is
+            if let fa = vector(a) then
+                return _ARRAY_KERNELS.divide(fa, k)
+            fi
+
+            let n = a.count
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = a[i] / k
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        dot[T: NumberBase[T]](a: T[], b: T[]) -> T static is
+            let sum mut = T.zero
+
+            if let fa = flat(a), fb = flat(b) then
+                return _ARRAY_KERNELS.dot(fa, fb)
+            fi
+
+            let n = _SHAPES.same_length("⋅", a, b)
+
+            for i in 0..n do
+                sum = sum + a[i] * b[i]
+            od
+
+            return sum
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        matrix_vector[T: NumberBase[T]](a: Matrix2[T], v: T[], rows: int, columns: int) -> T[] static is
+            if let ca: ARRAY[T] = a.elements, fv = vector(v) then
+                return _ARRAY_KERNELS.matrix_vector(ca, fv, rows, columns)
+            fi
+
+            let result = _CELLS[T].for_overwrite(rows, T.zero)
+
+            for i in 0..rows do
+                let sum mut = T.zero
+
+                for k in 0..columns do
+                    sum = sum + a[i, k] * v[k]
+                od
+
+                result[i] = sum
+            od
+
+            return result.array
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        vector_matrix[T: NumberBase[T]](v: T[], a: Matrix2[T], rows: int, columns: int) -> T[] static is
+            if let fv = vector(v), ca: ARRAY[T] = a.elements then
+                return _ARRAY_KERNELS.vector_matrix(fv, ca, rows, columns)
+            fi
+
+            let result = _CELLS[T](columns, T.zero)
+
+            for k in 0..rows do
+                let vk = v[k]
+
+                for j in 0..columns do
+                    result[j] = result[j] + vk * a[k, j]
+                od
+            od
+
+            return result.array
+        si
+
+        // `v` itself where it is an array, otherwise as `vector` gives it.
+        flat[T](v: T[]) -> ARRAY[T]? static =>
+            if let array: ARRAY[T] = v then array else vector(v) fi
+
+        // A VECTOR's storage, where `v` is one and keeps it flat; null
+        // otherwise.
+        vector[T](v: T[]) -> ARRAY[T]? static =>
+            if let vector: VECTOR[T] = v then cast ARRAY[T]?(vector.elements) else null fi
     si
 
     // The shape checks. Each throw_ function is called only where its check
