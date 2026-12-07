@@ -1109,7 +1109,7 @@ namespace Ghul.LinearAlgebra is
         @IF.not.dotnet()
         array: ARRAY[T] => _array
 
-        matrix(rows: int, columns: int) -> Matrix2[T] => ARRAY_2[T](_ARRAY_2_CELLS[T](array, rows, columns))
+        matrix(rows: int, columns: int) -> Matrix2[T] => ARRAY_2[T](_ARRAY_2_CELLS[T](array), rows, columns)
 
         swap_rows(first: int, second: int, width: int) is
             for c in 0..width do
