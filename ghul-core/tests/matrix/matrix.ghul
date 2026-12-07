@@ -61,3 +61,4 @@ write_line("{columns.count} {columns[2]} {columns |> map(c => c |> sum()) |> joi
 write_line("{flipped} {flipped.lengths} {flipped[2, 0]} {flipped.elements |> join(" ")}")
 write_line("{flipped =~ ARRAY_2([[1, 4], [2, 5], [9, 6]])} {flipped.transpose == grid} {ARRAY_2(flipped)[2]}")
 write_line("{ARRAY_2([["a", "b"], ["c", "d"]]).transpose} {refuses(() is flipped[0, 2]; si)} {refuses(() is columns[3]; si)}")
+write_line("{ARRAY_2([1, 2, 3, 4, 5, 6], 2, 3)} {ARRAY_2([1, 2, 3, 4, 5], 2, 2)} {refuses(() is ARRAY_2([1, 2, 3], 2, 2); si)} {ARRAY_3([0, 1, 2, 3, 4, 5, 6, 7], 2, 2, 2)[1, 1, 1]}")
