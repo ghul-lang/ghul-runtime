@@ -1,0 +1,26 @@
+namespace Ghul.Internal is
+    /// Members the compiler calls from the loops it builds for fused pipes.
+    class PIPE_FUSION is
+        /// The capacity to give a list built from every element of `source`:
+        /// the number of elements `source` knows it holds without reading
+        /// any of them, or zero where it doesn't know. Reads nothing from
+        /// `source`, so it has no effect.
+        ///
+        /// - source: the sequence a fused loop is about to read
+        capacity_of(source: object) -> int static pure is
+            if let known: Ghul.Pipes.KnownCount = source, count = known.known_count then
+                return count
+            fi
+
+            return _collection_count(source)
+        si
+
+        // A .NET collection's own count, which reads no element.
+        @IF.dotnet()
+        _collection_count(source: object) -> int static pure =>
+            if let collection: DotNet.NonGeneric.Collections.ICollection = source then collection.count else 0 fi
+
+        @IF.not.dotnet()
+        _collection_count(source: object) -> int static pure => 0
+    si
+si

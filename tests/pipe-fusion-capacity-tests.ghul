@@ -1,0 +1,41 @@
+namespace Tests is
+    use Ghul
+    use Collections
+    use Ghul.Pipes
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    // Ghul.Internal is not reachable by name from source, so these tests
+    // call PIPE_FUSION through reflection.
+    @TestClass()
+    class PIPE_FUSION_Should is
+        init() is si
+
+        capacity_of(source: object) -> int is
+            let fusion = (typeof INT_RANGE).assembly.get_type("Ghul.Internal.PIPE_FUSION")!
+            let method = fusion.get_method("capacity_of", [typeof object])!
+
+            return cast int(method.invoke(null, [source]))
+        si
+
+        @Test()
+        PIPE_FUSION__capacity_of__given_known_count_source__returns_its_count() is
+            are_equal(5, capacity_of(repeat(0, 5)))
+        si
+
+        @Test()
+        PIPE_FUSION__capacity_of__given_collection__returns_its_count() is
+            are_equal(3, capacity_of(LIST[int]([1, 2, 3])))
+            are_equal(2, capacity_of(["a", "b"]))
+        si
+
+        @Test()
+        PIPE_FUSION__capacity_of__given_source_without_known_count__returns_zero() is
+            are_equal(0, capacity_of(repeat(0)))
+            are_equal(0, capacity_of(from(1) |> filter(x => x > 1)))
+            are_equal(0, capacity_of("text"))
+        si
+    si
+si

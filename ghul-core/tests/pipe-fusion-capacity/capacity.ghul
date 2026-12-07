@@ -1,0 +1,11 @@
+use default
+use Ghul.Internal.PIPE_FUSION.capacity_of
+
+// The capacity a fused loop gives a list it builds: a source's known count,
+// read without reading any element, or zero
+let list = LIST[int]([1, 2, 3])
+let mapped = list |> map(x => x * 2)
+
+write_line("{capacity_of(list)} {capacity_of(repeat(0, 5))} {capacity_of(1::4)}")
+write_line("{capacity_of(repeat(0))} {capacity_of(from(1) |> filter(x => x > 1))} {capacity_of("text")}")
+write_line("{list.known_count} {list |> count()}")
