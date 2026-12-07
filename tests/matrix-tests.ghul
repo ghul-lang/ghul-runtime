@@ -173,6 +173,111 @@ namespace Tests is
 
             are_equal(3, plane[0, 1])
         si
+
+        @Test()
+        Matrix2_Columns_ReadsEachColumnInOrder() is
+            let m = ARRAY_2([[1, 2, 3], [4, 5, 6]])
+            let columns = m.columns
+
+            are_equal(3, columns.count)
+            are_equal("[2, 5]", "{columns[1]}")
+            are_equal(2, columns[2].count)
+            are_equal(6, columns[2][1])
+            are_equal("[[1, 4], [2, 5], [3, 6]]", "{columns}")
+            are_equal("5 7 9", columns |> map(c => c |> sum()) |> join(" "))
+        si
+
+        @Test()
+        Matrix2_Columns_OutOfRange_Throws() is
+            let m = ARRAY_2([[1, 2], [3, 4]])
+
+            is_true(thrown(() is m.columns[2]; si))
+            is_true(thrown(() is m.columns[-1]; si))
+            is_true(thrown(() is m.columns[0][2]; si))
+        si
+
+        @Test()
+        Matrix2_Columns_AreViews() is
+            let m = repeat(0) |> MATRIX(2, 2)
+            let column = m.columns[1]
+
+            m[1, 1] = 7
+
+            are_equal(7, column[1])
+        si
+
+        @Test()
+        Matrix2_Columns_OfEmptyMatrix_IsEmpty() is
+            let m = repeat(0) |> ARRAY_2(0, 3)
+
+            are_equal(3, m.columns.count)
+            are_equal(0, m.columns[0].count)
+        si
+
+        @Test()
+        Matrix2_Transpose_SwapsRowsAndColumns() is
+            let m = ARRAY_2([[1, 2, 3], [4, 5, 6]])
+            let t = m.transpose
+
+            are_equal(3, t.count)
+            are_equal(2, t.lengths.columns)
+            are_equal(3, t.lengths.rows)
+            are_equal(6, t[2, 1])
+            are_equal(2, t[1, 0])
+            are_equal("[3, 6]", "{t[2]}")
+            are_equal("[[1, 4], [2, 5], [3, 6]]", "{t}")
+            are_equal("1 4 2 5 3 6", t.elements |> join(" "))
+            are_equal("[[1, 2, 3], [4, 5, 6]]", "{t.columns}")
+        si
+
+        @Test()
+        Matrix2_Transpose_OutOfRange_ThrowsForItsOwnExtents() is
+            let t = ARRAY_2([[1, 2, 3], [4, 5, 6]]).transpose
+
+            is_true(thrown(() is t[3, 0]; si))
+            is_true(thrown(() is t[0, 2]; si))
+            is_true(thrown(() is t[3]; si))
+            are_equal(4, t[0, 1])
+        si
+
+        @Test()
+        Matrix2_Transpose_OfTranspose_IsTheOriginal() is
+            let m = ARRAY_2([[1, 2], [3, 4]])
+
+            is_true(m.transpose.transpose == m)
+            is_true(m.transpose.columns == m)
+        si
+
+        @Test()
+        Matrix2_Transpose_IsAView() is
+            let m = repeat(0) |> MATRIX(2, 3)
+            let t = m.transpose
+
+            m[0, 2] = 9
+
+            are_equal(9, t[2, 0])
+            are_equal("[[0, 0], [0, 0], [9, 0]]", "{ARRAY_2(t)}")
+        si
+
+        @Test()
+        Matrix2_Transpose_EqualsAMatrixWithTheSameElements() is
+            let t = ARRAY_2([[1, 2, 3], [4, 5, 6]]).transpose
+            let expected = ARRAY_2([[1, 4], [2, 5], [3, 6]])
+
+            is_true(t =~ expected)
+            is_true(expected =~ t)
+            are_equal(expected.get_hash_code(), t.get_hash_code())
+            is_true(!(t =~ ARRAY_2([[1, 2, 3], [4, 5, 6]])))
+        si
+
+        @Test()
+        Matrix2_Transpose_WorksForAnyElementType() is
+            let names = ARRAY_2([["a", "b"], ["c", "d"]])
+
+            are_equal("[[a, c], [b, d]]", "{names.transpose}")
+            are_equal("b d", names.columns[1] |> join(" "))
+        si
+
         // m[i, j] is fast on .NET only while each class's index helper is
         // inlined into the indexer, which the JIT doesn't do by itself once
         // the helper calls out to throw.

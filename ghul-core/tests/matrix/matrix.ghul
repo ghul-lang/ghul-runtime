@@ -48,3 +48,16 @@ refuses(build: () -> void) -> string is
 si
 
 write_line("{refuses(() is ARRAY_2([[1, 2], [3]]); si)} {refuses(() is [1, 2, 3] |> MATRIX(2, 2); si)}")
+
+// columns and transpose are read-only views, so they show later changes to
+// the matrix, and work for any element type
+let grid = MATRIX([[1, 2, 3], [4, 5, 6]])
+let columns = grid.columns
+let flipped = grid.transpose
+
+grid[0, 2] = 9
+
+write_line("{columns.count} {columns[2]} {columns |> map(c => c |> sum()) |> join(" ")}")
+write_line("{flipped} {flipped.lengths} {flipped[2, 0]} {flipped.elements |> join(" ")}")
+write_line("{flipped =~ ARRAY_2([[1, 4], [2, 5], [9, 6]])} {flipped.transpose == grid} {ARRAY_2(flipped)[2]}")
+write_line("{ARRAY_2([["a", "b"], ["c", "d"]]).transpose} {refuses(() is flipped[0, 2]; si)} {refuses(() is columns[3]; si)}")
