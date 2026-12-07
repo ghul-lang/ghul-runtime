@@ -72,8 +72,8 @@ write_line(refused(() is m * VECTOR([1.0, 2.0]); si))
 // elements is a view that shows later writes and doesn't give access to the
 // vector's storage
 let viewed = VECTOR([1, 2, 3])
-let view = viewed.elements
+let shown = viewed.elements
 
 viewed[0] = 9
 
-write_line("{view |> join(" ")} {isa ARRAY[int](view)} {isa LIST[int](view)}")
+write_line("{shown |> join(" ")} {isa ARRAY[int](shown)} {isa LIST[int](shown)}")
