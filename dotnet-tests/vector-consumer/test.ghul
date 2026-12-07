@@ -1,0 +1,12 @@
+use IO.Std.write_line
+use Collections
+use Ghul.Pipes
+use Ghul.LinearAlgebra
+
+let v = repeat(0) |> VECTOR(2)
+
+v[1] = 3
+
+let m: int[,] = [[1, 2], [3, 4]]
+
+write_line("{v} {v + VECTOR([1, 1])} {m * v} {v ⋅ v}")

@@ -1,0 +1,70 @@
+use default
+use Ghul.LinearAlgebra
+
+// VECTOR: a mutable list of fixed length, built from a whole sequence or
+// from the first `count` elements of one, assigned element by element,
+// compared and hashed by its elements, and taken as a T[] everywhere.
+refused(action: () -> void) -> string is
+    try
+        action()
+    catch e: Ghul.Exception
+        return "refused: {e.message}"
+    yrt
+
+    return "accepted"
+si
+
+let v = repeat(0) |> VECTOR(5)
+
+v[2] = 7
+v[0] = v[2] * 2
+
+write_line("{v} {v.count} {v[2]} {v |> sum()} {v |> map(x => x + 1) |> list()}")
+
+let copied = VECTOR([1, 2, 3])
+let counted = from(1) |> VECTOR(4)
+let empty = repeat(0) |> VECTOR(0)
+let view = counted.elements
+
+counted[3] = 40
+
+write_line("{copied} {counted} {empty} {empty.count} {view |> join(" ")}")
+
+let flags = repeat(false) |> VECTOR(3)
+
+flags[1] = true
+
+write_line("{flags |> join(" ")} {[f for f in flags if f] |> count()}")
+
+// =~ compares the elements with any T[], and equal vectors hash alike
+let same = VECTOR([14, 0, 7, 0, 0])
+
+write_line("{v =~ same} {v =~ [14, 0, 7, 0, 0]} {v =~ LIST[int]([14, 0, 7, 0, 0])} {v =~ copied} {v =~ [14, 0, 7, 0]}")
+write_line("{v.get_hash_code() == same.get_hash_code()} {VECTOR(["a", "b"]) =~ VECTOR(["a", "b"])}")
+
+let as_list: int[] = v
+
+write_line("{as_list[0]} {as_list.count}")
+
+write_line(refused(() is [1, 2] |> VECTOR(3); si))
+write_line(refused(() is repeat(1) |> VECTOR(-1); si))
+write_line(refused(() is v[5] = 1; si))
+write_line(refused(() is v[-1] |> write_line(); si))
+
+// a VECTOR operand gives the same results as an array, alone or mixed
+// with arrays, lists and matrices
+let a = VECTOR([1.0, 2.0, 3.0])
+let b = VECTOR([4.0, 5.0, 6.0])
+let fa = [1.0, 2.0, 3.0]
+let fb = [4.0, 5.0, 6.0]
+let lb = LIST[double]([4.0, 5.0, 6.0])
+
+write_line("{a + b} {a - fb} {fa ⊙ b} {-a} {a * 2.0} {2.0 * a} {b / 2.0} {a ⋅ b} {a ⋅ fb} {a + lb} {lb ⋅ a}")
+write_line("{(fa + fb) =~ (a + b)} {(fa ⋅ fb) == (a ⋅ b)} {a ⊗ b}")
+
+let m: double[,] = [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]]
+let t = m.transpose
+
+write_line("{m * a} {a * m} {t * a} {a * t} {(m * a) =~ (m * fa)}")
+write_line(refused(() is a + VECTOR([1.0, 2.0]); si))
+write_line(refused(() is m * VECTOR([1.0, 2.0]); si))

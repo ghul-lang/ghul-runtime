@@ -1,0 +1,141 @@
+namespace Collections is
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    /// A mutable one-dimensional array of fixed length: `v[i] = x` sets one
+    /// element, and nothing adds or removes one. It is a `T[]`, so it reads,
+    /// counts and iterates as any list does. Build one with `VECTOR(source)`
+    /// or `source |> VECTOR(count)`.
+    class VECTOR[T]: List[T] is
+        // The elements, held where they can be written in place: a list on
+        // .NET, whose indexer is already direct, and an array where the core
+        // library is compiled in, which stores without the list's own checks.
+        @IF.dotnet()
+        _store: LIST[T]
+
+        @IF.not.dotnet()
+        _store: ARRAY[T]
+
+        /// A vector holding every element of `source`, in order.
+        ///
+        /// - source: the elements to copy; must be finite
+        init(source: T{}) is
+            _store = _VECTOR_STORE.of(LIST[T](source))
+        si
+
+        /// A vector of the first `count` elements of `source`; any further
+        /// elements are left unread, so `source` can be unbounded. Throws if
+        /// `count` is negative or `source` has fewer: `repeat(false) |> VECTOR(10)`.
+        ///
+        /// - source: the elements, in order
+        /// - count: the number of elements
+        init(source: T{}, count: int) is
+            _store = _VECTOR_STORE.of(_VECTOR_STORE.take(source, count))
+        si
+
+        /// The number of elements, which never changes.
+        count: int pure => _store.count
+
+        /// Every element, in order, as a view that shows later changes to them.
+        elements: Iterable[T] => _store
+
+        /// The element at `index`, which can be assigned. Throws if `index` is
+        /// out of range.
+        [index: int]: T pure => _store[_checked(index)], = value is _set(_checked(index), value); si
+
+        /// Iterates the elements in order.
+        iterator: Iterator[T] => _store.iterator
+
+        /// Whether `other` has the same count and equal elements in the same
+        /// places.
+        =~(other: T[]) -> bool pure is
+            let n = _store.count
+
+            if other.count != n then
+                return false
+            fi
+
+            for i in 0..n do
+                if !(_store[i] =~ other[i]) then
+                    return false
+                fi
+            od
+
+            return true
+        si
+
+        /// A hash of the count and the elements, alike for vectors that are
+        /// equal.
+        get_hash_code() -> int is
+            let result mut = _store.count
+
+            for element in _store do
+                result = result * 31 + (if (cast object?(element))? then element.get_hash_code() else 0 fi)
+            od
+
+            return result
+        si
+
+        @IF.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            _store[index] = value
+        si
+
+        @IF.not.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            Ghul._array_set(_store, index, value)
+        si
+
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _checked(index: int) -> int pure is
+            if uint(index) >= uint(_store.count) then
+                _VECTOR_STORE.throw_out_of_range(index, _store.count)
+            fi
+
+            return index
+        si
+    si
+
+    // Building and checking a vector's elements.
+    class _VECTOR_STORE is
+        init() is si
+
+        // Where a vector keeps `elements`: as they are on .NET, as an array
+        // where the core library is compiled in.
+        @IF.dotnet()
+        of[T](elements: LIST[T]) -> LIST[T] static => elements
+
+        @IF.not.dotnet()
+        of[T](elements: LIST[T]) -> ARRAY[T] static => elements.to_array()
+
+        // The first `count` elements of `source`, reading no further; throws
+        // where `count` is negative or `source` has fewer.
+        take[T](source: Iterable[T], count: int) -> LIST[T] static is
+            if count < 0 then
+                throw Ghul.ArgumentOutOfRangeException("count", "{count} is not a vector length: it is below zero")
+            fi
+
+            let result = LIST[T](count)
+
+            if count > 0 then
+                for element in source do
+                    result.add(element)
+
+                    if result.count == count then
+                        return result
+                    fi
+                od
+
+                throw Ghul.ArgumentException("a vector of {count} needs {count} elements, and the source has only {result.count}")
+            fi
+
+            return result
+        si
+
+        // Called only where `index` is out of range, so it always throws.
+        throw_out_of_range(index: int, count: int) static is
+            throw Ghul.ArgumentOutOfRangeException("index", "{index} is not an index of a vector of {count}")
+        si
+    si
+si

@@ -1,0 +1,118 @@
+namespace Tests is
+    use Collections
+    use Ghul.Pipes
+    use Ghul.LinearAlgebra
+    use Microsoft.VisualStudio.TestTools.UnitTesting
+
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    @TestClass()
+    class VectorShould is
+        init() is
+        si
+
+        thrown(action: () -> void) -> bool is
+            try
+                action()
+            catch e: Ghul.Exception
+                return true
+            yrt
+
+            return false
+        si
+
+        @Test()
+        FromASequence_CopiesEveryElement() is
+            let source = LIST[int]([1, 2, 3])
+            let v = VECTOR(source)
+
+            source[0] = 9
+
+            are_equal(3, v.count)
+            are_equal(1, v[0])
+            are_equal("[1, 2, 3]", "{v}")
+        si
+
+        @Test()
+        FromAnUnboundedSource_TakesOnlyCountElements() is
+            let v = from(1) |> VECTOR(4)
+
+            are_equal(4, v.count)
+            are_equal(4, v[3])
+            are_equal("[]", "{repeat(0) |> VECTOR(0)}")
+        si
+
+        @Test()
+        FromAShortSourceOrANegativeCount_Throws() is
+            is_true(thrown(() is [1, 2] |> VECTOR(3); si))
+            is_true(thrown(() is repeat(0) |> VECTOR(-1); si))
+        si
+
+        @Test()
+        SetsElementsVisibleThroughElements() is
+            let v = repeat(false) |> VECTOR(3)
+            let view = v.elements
+
+            v[1] = true
+
+            is_true(v[1])
+            is_false(v[0])
+            are_equal("false true false", view |> join(" "))
+        si
+
+        @Test()
+        Indexing_OutOfRange_Throws() is
+            let v = repeat(0) |> VECTOR(2)
+
+            is_true(thrown(() is v[2]; si))
+            is_true(thrown(() is v[-1]; si))
+            is_true(thrown(() is v[2] = 1; si))
+        si
+
+        @Test()
+        IsAList() is
+            let v = VECTOR([3, 1, 2])
+            let list: int[] = v
+
+            are_equal(3, list.count)
+            are_equal(6, v |> sum())
+            are_equal("1 2 3", v |> sort() |> join(" "))
+        si
+
+        @Test()
+        Equality_ComparesElementsWithAnyList() is
+            let v = VECTOR([1, 2, 3])
+            let w = VECTOR([1, 2, 3])
+
+            is_true(v =~ w)
+            is_true(v =~ [1, 2, 3])
+            is_true(v =~ LIST[int]([1, 2, 3]))
+            is_false(v =~ [1, 2])
+            are_equal(v.get_hash_code(), w.get_hash_code())
+
+            w[2] = 0
+
+            is_false(v =~ w)
+        si
+
+        @Test()
+        LinearAlgebra_GivesTheSameResultsAsForArrays() is
+            let a = VECTOR([1.0, 2.0, 3.0])
+            let b = VECTOR([4.0, 5.0, 6.0])
+            let fa = [1.0, 2.0, 3.0]
+            let fb = [4.0, 5.0, 6.0]
+            let m: double[,] = [[1.0, 2.0, 0.0], [0.0, 1.0, 1.0]]
+
+            are_equal("{fa + fb}", "{a + b}")
+            are_equal("{fa - fb}", "{a - fb}")
+            are_equal("{fa ⊙ fb}", "{fa ⊙ b}")
+            are_equal("{-fa}", "{-a}")
+            are_equal("{fa * 2.0} {2.0 * fa} {fb / 2.0}", "{a * 2.0} {2.0 * a} {b / 2.0}")
+            are_equal(fa ⋅ fb, a ⋅ b)
+            are_equal("{m * fa}", "{m * a}")
+            are_equal("{[1.0, 1.0] * m}", "{VECTOR([1.0, 1.0]) * m}")
+            is_true(thrown(() is a + VECTOR([1.0]); si))
+        si
+    si
+si
