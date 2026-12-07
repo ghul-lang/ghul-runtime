@@ -490,7 +490,9 @@ namespace Collections is
         /// - rows: the number of rows in each plane
         /// - columns: the number of elements in each row
         init(source: T{}, planes: int, rows: int, columns: int) is
-            let array = _MATRIX_EXTENTS.take(source, [planes, rows, columns]).to_array()
+            let array =
+                _MATRIX_EXTENTS.flat_storage(source, planes * rows * columns, planes >= 0 /\ rows >= 0 /\ columns >= 0) ??
+                _MATRIX_EXTENTS.take(source, [planes, rows, columns]).to_array()
 
             super.init(array, planes, rows, columns)
 
@@ -625,6 +627,10 @@ namespace Collections is
                 fi
             fi
 
+            if let array = _MATRIX_EXTENTS.flat_storage(source, rows * columns, rows >= 0 /\ columns >= 0) then
+                return array
+            fi
+
             return _MATRIX_EXTENTS.take(source, [rows, columns]).to_array()
         si
     si
@@ -632,6 +638,36 @@ namespace Collections is
     // Checks and flattening the matrix types share.
     class _MATRIX_EXTENTS is
         init() is si
+
+        // The storage for a read-only matrix of `count` elements taken from
+        // `source`, where `source` is an array of exactly that many and
+        // `valid` says the extents are: a copy of the array, made without a
+        // list. Null otherwise.
+        flat_storage[T](source: Iterable[T], count: int, valid: bool) -> ARRAY[T]? static is
+            if let array: ARRAY[T] = source /\ valid /\ array.count == count then
+                return copy_of(array)
+            fi
+
+            return null
+        si
+
+        @IF.dotnet()
+        copy_of[T](array: ARRAY[T]) -> ARRAY[T] static is
+            let result: ARRAY[T] = Ghul.GC.allocate_uninitialized_array[T](array.count, false)
+            System.Array.copy(cast System.Array(array), cast System.Array(result), array.count)
+            return result
+        si
+
+        @IF.not.dotnet()
+        copy_of[T](array: ARRAY[T]) -> ARRAY[T] static is
+            let result = Ghul._array_new[T](array.count)
+
+            for i in 0..array.count do
+                Ghul._array_set(result, i, array[i])
+            od
+
+            return result
+        si
 
         // Where a mutable matrix keeps `cells`: as they are on .NET, as an
         // array where the core library is compiled in.
