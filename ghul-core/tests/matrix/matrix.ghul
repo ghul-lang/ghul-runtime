@@ -18,6 +18,14 @@ m[0, 0] = m[1, 2] * 2
 
 write_line("{m} {row[2]}")
 
+// elements is a view that shows later writes and doesn't give access to the
+// matrix's storage
+let cells = m.elements
+
+m[0, 1] = 5
+
+write_line("{cells |> join(" ")} {isa ARRAY[int](cells)} {isa LIST[int](cells)}")
+
 let counted = from(1) |> MATRIX(3, 2)
 
 write_line("{counted[2, 1]} {counted =~ (counted |> MATRIX())} {counted =~ a}")

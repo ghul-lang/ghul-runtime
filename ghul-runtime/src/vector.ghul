@@ -35,8 +35,19 @@ namespace Collections is
         /// The number of elements, which never changes.
         count: int pure => _store.count
 
-        /// Every element, in order, as a view that shows later changes to them.
-        elements: Iterable[T] => _store
+        /// Every element, in order, as a read-only view that shows later
+        /// changes to them. The view doesn't give access to the vector's
+        /// storage.
+        elements: Iterable[T] => Ghul.Pipes.LIST_SLICE[T](_store, 0, _store.count)
+
+        // The storage, for the linear-algebra kernels, which only read it:
+        // the array that holds the elements off .NET, and null on .NET, where
+        // a list holds them.
+        @IF.not.dotnet()
+        _flat_store: ARRAY[T]? => _store
+
+        @IF.dotnet()
+        _flat_store: ARRAY[T]? => null
 
         /// The element at `index`, which can be assigned. Throws if `index` is
         /// out of range.

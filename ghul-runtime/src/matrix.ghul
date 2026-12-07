@@ -317,10 +317,15 @@ namespace Collections is
             _store = store
         si
 
-        /// Every element, row by row, as a view that shows later changes to
-        /// them.
+        // The storage, for the linear-algebra kernels, which only read it:
+        // the array that holds the elements off .NET, and null on .NET, where
+        // a list holds them. The public `elements` is the view inherited from
+        // MATRIX_2_VIEW, which doesn't give access to the storage.
         @IF.not.dotnet()
-        elements: Iterable[T] => _store
+        _flat_store: ARRAY[T]? => _store
+
+        @IF.dotnet()
+        _flat_store: ARRAY[T]? => null
 
         /// Row `row`, as a view of the elements it holds, which shows later
         /// changes to them. Throws if `row` is out of range.
