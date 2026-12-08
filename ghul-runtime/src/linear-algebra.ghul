@@ -379,7 +379,15 @@ namespace Ghul.LinearAlgebra is
         let ca = _CELLS[T].flat(a)
         let cb = _CELLS[T].flat(b)
 
-        if ca.count != rows * inner \/ cb.count != inner * columns then
+        // Each length is checked on its own, not with \/: a length read on
+        // the right of \/ can be read ahead of the left on llvm, which then
+        // can't reuse it for the loop's index checks, and the loop stays
+        // scalar.
+        if ca.count != rows * inner then
+            _SHAPES.throw_product(rows, inner, b_rows, columns)
+        fi
+
+        if cb.count != inner * columns then
             _SHAPES.throw_product(rows, inner, b_rows, columns)
         fi
 
@@ -925,7 +933,12 @@ namespace Ghul.LinearAlgebra is
         @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
         @reassociate()
         matrix_vector[T: NumberBase[T]](ca: ARRAY[T], fv: ARRAY[T], rows: int, columns: int) -> T[] static is
-            if ca.count != rows * columns \/ fv.count != columns then
+            // Checked one at a time, as in the matrix product.
+            if ca.count != rows * columns then
+                _SHAPES.throw_product(rows, columns, fv.count, 1)
+            fi
+
+            if fv.count != columns then
                 _SHAPES.throw_product(rows, columns, fv.count, 1)
             fi
 
@@ -947,7 +960,12 @@ namespace Ghul.LinearAlgebra is
         @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
         @reassociate()
         vector_matrix[T: NumberBase[T]](fv: ARRAY[T], ca: ARRAY[T], rows: int, columns: int) -> T[] static is
-            if fv.count != rows \/ ca.count != rows * columns then
+            // Checked one at a time, as in the matrix product.
+            if fv.count != rows then
+                _SHAPES.throw_product(1, fv.count, rows, columns)
+            fi
+
+            if ca.count != rows * columns then
                 _SHAPES.throw_product(1, fv.count, rows, columns)
             fi
 
