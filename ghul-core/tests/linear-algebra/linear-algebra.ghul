@@ -52,6 +52,15 @@ write_line("{xs[0, 0]:F4} {xs[1, 0]:F4} {xs[2, 0]:F4}")
 let f: single[,] = [[2.0s, 0.0s], [0.0s, 4.0s]]
 write_line("{inverse(f)} {determinant(f)}")
 
+// sums of values that aren't exact, whose last digits depend on the order
+// they're summed in, which isn't specified: rounded
+let p = from(1) |> map(i => 1.0 / double(i)) |> take(100) |> ARRAY()
+let q = p |> take(10) |> ARRAY()
+let hilbert = from(0) |> map(k => 1.0 / double(k / 10 + k % 10 + 1)) |> MATRIX(10, 10)
+write_line("{(p ⋅ p):F6} {(q ⋅ LIST[double](q)):F6} {trace(hilbert):F6} {(hilbert * hilbert)[9, 9]:F6}")
+write_line("{hilbert * q |> map(e => "{e:F6}") |> join(" ")}")
+write_line("{q * hilbert |> map(e => "{e:F6}") |> join(" ")}")
+
 write_line(refused(() is let r = u + [1, 2]; si))
 write_line(refused(() is let r = a + identity[int](3); si))
 write_line(refused(() is let r = a * identity[int](3); si))
