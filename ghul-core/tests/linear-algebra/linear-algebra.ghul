@@ -23,6 +23,7 @@ write_line("{u × v} {w × u} {norm([3.0, 4.0])} {refused(() is let r = [1, 2] �
 
 let a: int[,] = [[1, 2], [3, 4]]
 let b: int[,] = [[5, 6], [7, 8]]
+write_line("{dot(u, v)} {u |> dot(w)} {cross(u, v)} {outer(u, [1, 10])} {hadamard(u, v)} {kronecker(a, b)} {hadamard(a, b)}")
 let g = MATRIX([[5, 6], [7, 8]])
 
 write_line("{a + b} {a - b} {a ⊙ b} {-a} {a * 10} {2 * a} {b / 2}")

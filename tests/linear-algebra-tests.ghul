@@ -71,6 +71,22 @@ namespace Tests is
         si
 
         @Test()
+        NamedProducts_GiveTheSameResultsAsTheOperators() is
+            let u = [1, 2, 3]
+            let v = [4, 5, 6]
+            let a: int[,] = [[1, 2], [3, 4]]
+            let b: int[,] = [[0, 5], [6, 7]]
+
+            are_equal(32, dot(u, v))
+            are_equal(32, u |> dot(v))
+            are_equal("{u × v}", "{cross(u, v)}")
+            are_equal("{u ⊗ v}", "{outer(u, v)}")
+            are_equal("{a ⊗ b}", "{kronecker(a, b)}")
+            are_equal("{u ⊙ v}", "{hadamard(u, v)}")
+            are_equal("{a ⊙ b}", "{hadamard(a, b)}")
+        si
+
+        @Test()
         VectorOperators_ReturnFreshArrays() is
             let u = LIST[int]([1, 2])
             let sum = u + [0, 0]
