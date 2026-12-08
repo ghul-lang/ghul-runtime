@@ -731,6 +731,48 @@ namespace Ghul.LinearAlgebra is
     @IF.dotnet()
     solve(a: Matrix2[complex], b: Matrix2[complex]) -> Matrix2[complex] => _ELIMINATION.solve(a, b, (x: complex) => x.magnitude)
 
+    /// The dot product of two vectors, as `a ⋅ b`.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+    dot[T: NumberBase[T]](a: T[], b: T[]) -> T => a ⋅ b
+
+    /// The cross product of two vectors of three elements, as `a × b`.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+    cross[T: NumberBase[T]](a: T[], b: T[]) -> T[] => a × b
+
+    /// The outer product of two vectors, as `a ⊗ b`.
+    ///
+    /// - a: the vector giving the rows
+    /// - b: the vector giving the columns
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+    outer[T: NumberBase[T]](a: T[], b: T[]) -> Matrix2[T] => a ⊗ b
+
+    /// The Kronecker product of two matrices, as `a ⊗ b`.
+    ///
+    /// - a: the left matrix
+    /// - b: the right matrix
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+    kronecker[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] => a ⊗ b
+
+    /// The element-wise product of two vectors, as `a ⊙ b`.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+    hadamard[T: NumberBase[T]](a: T[], b: T[]) -> T[] => a ⊙ b
+
+    /// The element-wise product of two matrices, as `a ⊙ b`.
+    ///
+    /// - a: the left matrix
+    /// - b: the right matrix
+    @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+    hadamard[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] => a ⊙ b
+
     // Gauss-Jordan elimination over a working copy, for the element types
     // with exact or floating-point division. `magnitude` chooses the pivot:
     // the largest in each column.
