@@ -19,6 +19,7 @@ let w = LIST[int]([4, 5, 6])
 
 write_line("{u + v} {u - v} {u ⊙ v} {-u} {u * 2} {3 * u} {v / 2}")
 write_line("{u ⋅ v} {u ⋅ w} {u + w} {u ⊗ [1, 10]}")
+write_line("{u × v} {w × u} {norm([3.0, 4.0])} {refused(() is let r = [1, 2] × [3, 4]; si)}")
 
 let a: int[,] = [[1, 2], [3, 4]]
 let b: int[,] = [[5, 6], [7, 8]]

@@ -137,6 +137,36 @@ namespace Ghul.LinearAlgebra is
         return result.matrix(rows, columns)
     si
 
+    /// The cross product of two vectors in three dimensions: the vector
+    /// perpendicular to both, in the right-handed direction, whose length
+    /// is the area of the parallelogram they span. Throws unless both have
+    /// three elements.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    ×[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
+        if a.count != 3 \/ b.count != 3 then
+            _SHAPES.throw_not_three("×", a.count, b.count)
+        fi
+
+        let (a0, a1, a2) = (a[0], a[1], a[2])
+        let (b0, b1, b2) = (b[0], b[1], b[2])
+
+        return [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0]
+    si
+
+    /// The length of a vector: the square root of its dot product with
+    /// itself.
+    ///
+    /// - v: the vector
+    norm(v: double[]) -> double => Ghul.Math.sqrt(v ⋅ v)
+
+    /// The length of a vector: the square root of its dot product with
+    /// itself.
+    ///
+    /// - v: the vector
+    norm(v: single[]) -> single => single(Ghul.Math.sqrt(v ⋅ v))
+
     /// The element-wise sum of two matrices. Throws if their shapes differ.
     ///
     /// - a: the left matrix
@@ -1223,6 +1253,10 @@ namespace Ghul.LinearAlgebra is
 
         throw_product(rows: int, inner: int, other_rows: int, other_columns: int) static is
             throw Ghul.ArgumentException("a {rows} by {inner} matrix can't multiply a {other_rows} by {other_columns} one: the left needs as many columns as the right has rows")
+        si
+
+        throw_not_three(operator: string, left: int, right: int) static is
+            throw Ghul.ArgumentException("the operands of {operator} have lengths {left} and {right}: both must have three elements")
         si
 
         throw_not_square(operation: string, rows: int, columns: int) static is
