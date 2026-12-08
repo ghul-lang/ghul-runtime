@@ -365,6 +365,7 @@ namespace Ghul.LinearAlgebra is
     ///
     /// - a: the left matrix
     /// - b: the right matrix
+    @reassociate()
     *[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
         let (rows, inner) = a.lengths
         let (b_rows, columns) = b.lengths
@@ -524,6 +525,7 @@ namespace Ghul.LinearAlgebra is
     /// elements are summed isn't specified. Throws if `a` isn't square.
     ///
     /// - a: the matrix
+    @reassociate()
     trace[T: NumberBase[T]](a: Matrix2[T]) -> T is
         let n = _SHAPES.square("trace", a)
         let sum mut = T.zero
@@ -903,6 +905,7 @@ namespace Ghul.LinearAlgebra is
         si
 
         @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        @reassociate()
         dot[T: NumberBase[T]](fa: ARRAY[T], fb: ARRAY[T]) -> T static is
             let sum mut = T.zero
 
@@ -920,6 +923,7 @@ namespace Ghul.LinearAlgebra is
         si
 
         @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        @reassociate()
         matrix_vector[T: NumberBase[T]](ca: ARRAY[T], fv: ARRAY[T], rows: int, columns: int) -> T[] static is
             if ca.count != rows * columns \/ fv.count != columns then
                 _SHAPES.throw_product(rows, columns, fv.count, 1)
@@ -941,6 +945,7 @@ namespace Ghul.LinearAlgebra is
         si
 
         @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        @reassociate()
         vector_matrix[T: NumberBase[T]](fv: ARRAY[T], ca: ARRAY[T], rows: int, columns: int) -> T[] static is
             if fv.count != rows \/ ca.count != rows * columns then
                 _SHAPES.throw_product(1, fv.count, rows, columns)
@@ -1084,6 +1089,7 @@ namespace Ghul.LinearAlgebra is
         si
 
         @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        @reassociate()
         dot[T: NumberBase[T]](a: T[], b: T[]) -> T static is
             let sum mut = T.zero
 
@@ -1101,6 +1107,7 @@ namespace Ghul.LinearAlgebra is
         si
 
         @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        @reassociate()
         matrix_vector[T: NumberBase[T]](a: Matrix2[T], v: T[], rows: int, columns: int) -> T[] static is
             if let ca = _CELLS[T].stored(a), fv = vector(v) then
                 return _ARRAY_KERNELS.matrix_vector(ca, fv, rows, columns)
@@ -1122,6 +1129,7 @@ namespace Ghul.LinearAlgebra is
         si
 
         @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        @reassociate()
         vector_matrix[T: NumberBase[T]](v: T[], a: Matrix2[T], rows: int, columns: int) -> T[] static is
             if let fv = vector(v), ca = _CELLS[T].stored(a) then
                 return _ARRAY_KERNELS.vector_matrix(fv, ca, rows, columns)

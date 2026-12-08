@@ -12,6 +12,9 @@
 2.0000 3.0000 -1.0000
 2.0000 3.0000 -1.0000
 [[0.5, 0], [0, 0.25]] 8
+1.634984 1.549768 2.133256 0.053896
+1.549768 0.909091 0.662879 0.527389 0.440185 0.378815 0.333040 0.297468 0.268965 0.245577
+1.549768 0.909091 0.662879 0.527389 0.440185 0.378815 0.333040 0.297468 0.268965 0.245577
 refused: the operands of + have lengths 3 and 2: they must be the same length
 refused: the operands of + are 2 by 2 and 3 by 3: they must be the same shape
 refused: a 2 by 2 matrix can't multiply a 3 by 3 one: the left needs as many columns as the right has rows
