@@ -1,7 +1,7 @@
 namespace Collections is
     /// A list that grows as elements are added, read and written by
     /// position.
-    class LIST[T]: List[T], MutableList[T], Ghul.Internal.UntypedList is
+    class LIST[T]: List[T], MutableList[T], Ghul.Internal.UntypedList, Ghul.Pipes.KnownCount is
         _items: ARRAY[T];
         _count: int;
 
@@ -36,6 +36,10 @@ namespace Collections is
 
         /// The number of elements.
         count: int pure => _count;
+
+        /// The number of elements, which a list always knows without reading
+        /// them.
+        known_count: int? => _count;
 
         /// The number of elements the list can hold before it grows.
         capacity: int => _items.count;
