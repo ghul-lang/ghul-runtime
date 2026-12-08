@@ -6,6 +6,14 @@ namespace Collections is
     /// counts and iterates as any list does. Build one with `VECTOR(source)`
     /// or `source |> VECTOR(count)`.
     class VECTOR[T]: List[T] is
+        /// Renders the elements, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the elements, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
         // The elements, held where they can be written in place: a list on
         // .NET, whose indexer is already direct, and an array where the core
         // library is compiled in, which stores without the list's own checks.
