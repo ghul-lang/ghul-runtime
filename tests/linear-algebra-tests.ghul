@@ -50,6 +50,27 @@ namespace Tests is
         si
 
         @Test()
+        CrossProduct_OfThreeElementVectors_IsRightHanded() is
+            are_equal("[0, 0, 1]", "{[1, 0, 0] × [0, 1, 0]}")
+            are_equal("[-3, 6, -3]", "{[1, 2, 3] × [4, 5, 6]}")
+            are_equal("[-3, 6, -3]", "{LIST[double]([1.0, 2.0, 3.0]) × [4.0, 5.0, 6.0]}")
+            are_equal(0, ([1, 2, 3] × [4, 5, 6]) ⋅ [1, 2, 3])
+        si
+
+        @Test()
+        CrossProduct_OfOtherLengths_Throws() is
+            is_true(refused(() is let r = [1, 2] × [3, 4]; si))
+            is_true(refused(() is let r = [1, 2, 3] × [1, 2, 3, 4]; si))
+        si
+
+        @Test()
+        Norm_IsTheSquareRootOfTheDotProduct() is
+            are_equal(5.0, norm([3.0, 4.0]))
+            are_equal(13.0s, norm([3.0s, 4.0s, 12.0s]))
+            are_equal(0.0, norm(LIST[double]()))
+        si
+
+        @Test()
         VectorOperators_ReturnFreshArrays() is
             let u = LIST[int]([1, 2])
             let sum = u + [0, 0]
