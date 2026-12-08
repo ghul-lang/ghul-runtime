@@ -46,6 +46,14 @@ namespace Collections is
     /// held in `cells` row by row from `offset`. Nothing is copied, so a later
     /// change to `cells` shows through the view.
     class MATRIX_2_VIEW[T]: Matrix2[T] is
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
         _cells: List[T]
         _offset: int
         _rows: int
@@ -121,6 +129,14 @@ namespace Collections is
     // The transpose of `matrix`, read through its two-index indexer, so it is
     // right for any implementation of `Matrix2`.
     class _MATRIX_TRANSPOSE[T]: Matrix2[T] is
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
         _matrix: Matrix2[T]
 
         init(matrix: Matrix2[T]) is
@@ -166,6 +182,14 @@ namespace Collections is
 
     // The columns of `matrix`, each made when it is read.
     class _MATRIX_COLUMNS[T]: List[T[]], KnownCount is
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
         _matrix: Matrix2[T]
 
         init(matrix: Matrix2[T]) is
@@ -187,6 +211,14 @@ namespace Collections is
 
     // Column `column` of `matrix`: the element at `column` of each row.
     class _MATRIX_COLUMN[T]: List[T], KnownCount is
+        /// Renders the elements, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the elements, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
         _matrix: Matrix2[T]
         _column: int
 
@@ -222,6 +254,23 @@ namespace Collections is
         ///
         /// - rows: the rows, in order
         init(rows: T[][]) is
+            let (cells, height, width) = _MATRIX_EXTENTS.flatten_rows(rows)
+            let array = cells.to_array()
+
+            super.init(array, 0, height, width)
+
+            _height = height
+            _width = width
+
+            _array = array
+        si
+
+        /// An array copied from the rows `rows` produces, which must all be
+        /// the same length: `lines |> map(parse_row) |> ARRAY_2()`. Throws if
+        /// they aren't.
+        ///
+        /// - rows: the rows, in order
+        init(rows: T[]{}) is
             let (cells, height, width) = _MATRIX_EXTENTS.flatten_rows(rows)
             let array = cells.to_array()
 
@@ -310,6 +359,23 @@ namespace Collections is
             _store = store
         si
 
+        /// A matrix copied from the rows `rows` produces, which must all be
+        /// the same length: `lines |> map(parse_row) |> MATRIX_2()`. Throws if
+        /// they aren't.
+        ///
+        /// - rows: the rows, in order
+        init(rows: T[]{}) is
+            let (cells, height, width) = _MATRIX_EXTENTS.flatten_rows(rows)
+            let store = _MATRIX_EXTENTS.store_of(cells)
+
+            super.init(store, 0, height, width)
+
+            _height = height
+            _width = width
+
+            _store = store
+        si
+
         /// A matrix of `rows` rows of `columns` elements, taken row by row from
         /// the first `rows * columns` elements of `source`; any further
         /// elements are left unread, so `source` can be unbounded. Throws if
@@ -373,6 +439,14 @@ namespace Collections is
     /// `columns` elements, held in `cells` plane by plane and row by row.
     /// Nothing is copied, so a later change to `cells` shows through the view.
     class MATRIX_3_VIEW[T]: Matrix3[T] is
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
         _cells: List[T]
         _planes: int
         _rows: int
@@ -836,7 +910,7 @@ namespace Collections is
 
         // The elements of `rows` row by row, with the number of rows and
         // the length they all share; throws where a row's length differs.
-        flatten_rows[T](rows: T[][]) -> (cells: LIST[T], rows: int, columns: int) static is
+        flatten_rows[T](rows: T[]{}) -> (cells: LIST[T], rows: int, columns: int) static is
             let cells = LIST[T]()
             let height mut = 0
             let width mut = -1
@@ -907,6 +981,13 @@ namespace Collections is
     /// - rows: the rows, in order
     @suppress("non-snake-case-name")
     MATRIX[T](rows: T[][]) -> MATRIX_2[T] => MATRIX_2[T](rows)
+
+    /// A mutable matrix copied from the rows `rows` produces, which must all
+    /// be the same length: `lines |> map(parse_row) |> MATRIX()`.
+    ///
+    /// - rows: the rows, in order
+    @suppress("non-snake-case-name")
+    MATRIX[T](rows: T[]{}) -> MATRIX_2[T] => MATRIX_2[T](rows)
 
     /// A mutable matrix of `rows` rows of `columns` elements, taken row by row
     /// from the first `rows * columns` elements of `source`; any further are

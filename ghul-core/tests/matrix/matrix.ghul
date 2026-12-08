@@ -70,3 +70,21 @@ write_line("{flipped} {flipped.lengths} {flipped[2, 0]} {flipped.elements |> joi
 write_line("{flipped =~ ARRAY_2([[1, 4], [2, 5], [9, 6]])} {flipped.transpose == grid} {ARRAY_2(flipped)[2]}")
 write_line("{ARRAY_2([["a", "b"], ["c", "d"]]).transpose} {refuses(() is flipped[0, 2]; si)} {refuses(() is columns[3]; si)}")
 write_line("{ARRAY_2([1, 2, 3, 4, 5, 6], 2, 3)} {ARRAY_2([1, 2, 3, 4, 5], 2, 2)} {refuses(() is ARRAY_2([1, 2, 3], 2, 2); si)} {ARRAY_3([0, 1, 2, 3, 4, 5, 6, 7], 2, 2, 2)[1, 1, 1]}")
+
+// write_line and to_string show the elements, as interpolation does
+let square = ARRAY_2([[1, 2], [3, 4]])
+write_line(square)
+write_line(square.transpose)
+write_line(square.columns)
+write_line(square[1])
+write_line(MATRIX([[1, 2], [3, 4]]))
+write_line(ARRAY_3([[[1, 2], [3, 4]], [[5, 6], [7, 8]]]))
+write_line(repeat(0) |> VECTOR(3))
+write_line("{square.to_string()} {square.columns[1].to_string()} {(repeat(1) |> VECTOR(2)).to_string()}")
+
+// a pipe of rows builds a matrix, as it builds a list
+let piped = 0..3 |> map(i => [i, i * 10]) |> ARRAY_2()
+let lettered = ["ab", "cd"] |> map(s => s |> LIST()) |> MATRIX()
+lettered[1, 0] = 'x'
+write_line("{piped} {piped.lengths} {lettered} {(0..0 |> map(i => [i]) |> MATRIX_2()).lengths}")
+write_line("{refuses(() is 1::2 |> map(n => repeat(0, n) |> LIST()) |> MATRIX(); si)}")

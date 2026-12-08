@@ -323,5 +323,53 @@ namespace Tests is
                 are_equal("{type.name}.{name} inlined", "{type.name}.{name} {if inlined then "inlined" else "not inlined" fi}")
             od
         si
+        @Test()
+        Array_2_FromAPipeOfRows_ReadsElementsAndRows() is
+            let m = 0..3 |> map(i => [i, i * 10]) |> ARRAY_2()
+
+            are_equal(3, m.count)
+            are_equal(2, m.lengths.columns)
+            are_equal(20, m[2, 1])
+            are_equal("[[0, 0], [1, 10], [2, 20]]", "{m}")
+        si
+
+        @Test()
+        Matrix_FromAPipeOfRows_IsMutable() is
+            let m = ["ab", "cd"] |> map(s => s |> LIST()) |> MATRIX()
+
+            m[1, 0] = 'x'
+
+            are_equal("[[a, b], [x, d]]", "{m}")
+        si
+
+        @Test()
+        Matrix_2_FromAPipeOfRowsOfDifferentLengths_Throws() is
+            is_true(thrown(() is 1::2 |> map(n => repeat(0, n) |> LIST()) |> MATRIX_2(); si))
+        si
+
+        @Test()
+        Array_2_FromAnEmptyPipe_HasNoRows() is
+            let m = 0..0 |> map(i => [i]) |> ARRAY_2()
+
+            are_equal(0, m.count)
+            are_equal(0, m.lengths.columns)
+        si
+
+        @Test()
+        Matrices_ToString_GivesTheElements() is
+            let m = ARRAY_2([[1, 2], [3, 4]])
+            let c = ARRAY_3([[[1, 2], [3, 4]], [[5, 6], [7, 8]]])
+
+            are_equal("[[1, 2], [3, 4]]", m.to_string())
+            are_equal("[[1, 2], [3, 4]]", MATRIX([[1, 2], [3, 4]]).to_string())
+            are_equal("[[1, 3], [2, 4]]", m.transpose.to_string())
+            are_equal("[[1, 3], [2, 4]]", m.columns.to_string())
+            are_equal("[2, 4]", m.columns[1].to_string())
+            are_equal("[3, 4]", m[1].to_string())
+            are_equal("[[[1, 2], [3, 4]], [[5, 6], [7, 8]]]", c.to_string())
+            are_equal("[[[1, 2], [3, 4]], [[5, 6], [7, 8]]]", MATRIX[int]([[[1, 2], [3, 4]], [[5, 6], [7, 8]]]).to_string())
+            are_equal("[[5, 6], [7, 8]]", c[1].to_string())
+            are_equal("[0, 0, 0]", (repeat(0) |> VECTOR(3)).to_string())
+        si
     si
 si

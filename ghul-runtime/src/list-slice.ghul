@@ -15,6 +15,14 @@ namespace Ghul.Pipes is
     // source's own exception for the missing position is what propagates.
     /// A view onto `count` elements of `source` starting at `from`, produced by a range index. Not a copy.
     class LIST_SLICE[T]: List[T], KnownCount is
+        /// Renders the elements, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the elements, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
         _source: List[T]
         _from: int
         _count: int
