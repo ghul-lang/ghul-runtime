@@ -47,6 +47,51 @@ namespace Text is
             return self
         si
 
+        /// Appends the `count` code units of `value` from `start_index` on, and
+        /// returns this builder. A `count` of 0 appends nothing.
+        ///
+        /// Throws `ArgumentOutOfRangeException` if `start_index` or `count` is
+        /// negative, or if the range ends past the end of `value`. Throws
+        /// `ArgumentException` if `value` is null and `start_index` and `count`
+        /// are not both 0.
+        ///
+        /// - value: the text to append part of
+        /// - start_index: the position of the first code unit to append, from 0
+        /// - count: how many code units to append
+        append(value: string?, start_index: int, count: int) -> StringBuilder is
+            if start_index < 0 then
+                throw Ghul.ArgumentOutOfRangeException("start_index", "the start index is negative")
+            fi
+
+            if count < 0 then
+                throw Ghul.ArgumentOutOfRangeException("count", "the count is negative")
+            fi
+
+            if !value? then
+                if start_index == 0 /\ count == 0 then
+                    return self
+                fi
+
+                throw Ghul.ArgumentException("value is null")
+            fi
+
+            if count == 0 then
+                return self
+            fi
+
+            if start_index > value.length - count then
+                throw Ghul.ArgumentOutOfRangeException("start_index", "the range is outside the string")
+            fi
+
+            _ensure(_length + count)
+
+            _string_copy_to(value, start_index, _chars, _length, count)
+
+            _length = _length + count
+
+            return self
+        si
+
         /// Appends `value`, and returns this builder.
         ///
         /// - value: the code unit to append
