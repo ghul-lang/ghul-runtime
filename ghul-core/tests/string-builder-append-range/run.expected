@@ -1,0 +1,15 @@
+6 5: <world>
+0 11: <hello world>
+3 0: <>
+12 0: <>
+7 5: out of range, <
+12 1: out of range, <
+-1 0: out of range, <
+2 -1: out of range, <
+1 2147483647: out of range, <
+2147483647 2147483647: out of range, <
+0 0: <>
+1 0: null, <
+0 1: null, <
+-1 0: out of range, <
+32 abhello ello wllo wolo woro worl

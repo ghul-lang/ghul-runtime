@@ -1,0 +1,9 @@
+{
+    "name": "string-builder-append-range",
+    "targets": ["wasm", "llvm"],
+    "sources": ["*.ghul"],
+    "diagnostics": { "suppress": ["assembly-attribute-unmatched", "cast-may-throw"] },
+    "dependencies": {
+        "ghul-runtime": { "path": "../../.." }
+    }
+}

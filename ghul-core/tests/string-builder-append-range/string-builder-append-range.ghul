@@ -1,0 +1,49 @@
+// Appending part of a string accepts and rejects the same ranges as .NET's
+// builder, and a rejected range leaves the builder as it was.
+use IO.Std.write_line
+use Text.StringBuilder
+
+attempt(text: string, start_index: int, count: int) is
+    let builder = StringBuilder("<")
+
+    try
+        builder.append(text, start_index, count).append('>')
+        write_line("{start_index} {count}: {builder.to_string()}")
+    catch e: Ghul.ArgumentOutOfRangeException
+        write_line("{start_index} {count}: out of range, {builder.to_string()}")
+    catch e: Ghul.ArgumentException
+        write_line("{start_index} {count}: null, {builder.to_string()}")
+    yrt
+si
+
+entry() is
+    let text = "hello world"
+
+    attempt(text, 6, 5)
+    attempt(text, 0, 11)
+    attempt(text, 3, 0)
+    attempt(text, 12, 0)
+
+    attempt(text, 7, 5)
+    attempt(text, 12, 1)
+    attempt(text, -1, 0)
+    attempt(text, 2, -1)
+    attempt(text, 1, 2147483647)
+    attempt(text, 2147483647, 2147483647)
+
+    let absent = cast string(null)
+
+    attempt(absent, 0, 0)
+    attempt(absent, 1, 0)
+    attempt(absent, 0, 1)
+    attempt(absent, -1, 0)
+
+    // longer than the room a new builder has, so the builder grows
+    let builder = StringBuilder("ab")
+
+    for i in 0..5 do
+        builder.append(text, i, 6)
+    od
+
+    write_line("{builder.length} {builder.to_string()}")
+si
