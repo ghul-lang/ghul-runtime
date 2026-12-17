@@ -102,6 +102,29 @@ namespace Ghul.LinearAlgebra is
         return _OTHER_OPERANDS.divide(a, k)
     si
 
+    /// The element-wise quotient of two vectors, as the element type
+    /// divides: an integer vector's elements are truncated. Throws if their
+    /// lengths differ.
+    ///
+    /// - a: the left vector
+    /// - b: the right vector
+    /[T: NumberBase[T]](a: T[], b: T[]) -> T[] is
+        let n = _SHAPES.same_length("/", a, b)
+        let result = _CELLS[T].for_overwrite(n, T.zero)
+
+        if let fa: ARRAY[T] = a, fb: ARRAY[T] = b then
+            for i in 0..n do
+                result[i] = fa[i] / fb[i]
+            od
+        else
+            for i in 0..n do
+                result[i] = a[i] / b[i]
+            od
+        fi
+
+        return result.array
+    si
+
     /// The dot product of two vectors: the sum of the products of their
     /// elements. The order in which the products are summed isn't
     /// specified. Throws if their lengths differ.
@@ -387,6 +410,70 @@ namespace Ghul.LinearAlgebra is
 
         return result.matrix(rows, columns)
     si
+
+    /// The element-wise quotient of two matrices, as the element type
+    /// divides: an integer matrix's elements are truncated. Throws if their
+    /// shapes differ.
+    ///
+    /// - a: the left matrix
+    /// - b: the right matrix
+    /[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] is
+        let (rows, columns) = _SHAPES.same_shape("/", a, b)
+
+        if let ca = _CELLS[T].stored(a), cb = _CELLS[T].stored(b) then
+            let n = ca.count
+
+            if cb.count != n then
+                _SHAPES.throw_shapes("/", rows, columns, rows, columns)
+            fi
+
+            let result = _CELLS[T].for_overwrite(n, T.zero)
+
+            for i in 0..n do
+                result[i] = ca[i] / cb[i]
+            od
+
+            return result.matrix(rows, columns)
+        fi
+
+        let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+        for r in 0..rows do
+            for c in 0..columns do
+                result[r * columns + c] = a[r, c] / b[r, c]
+            od
+        od
+
+        return result.matrix(rows, columns)
+    si
+
+    /// The matrix with `k` added to each element.
+    ///
+    /// - a: the matrix
+    /// - k: the scalar
+    +[T: NumberBase[T]](a: Matrix2[T], k: T) -> Matrix2[T] =>
+        _SCALAR_OPERANDS.apply(a, k, (x: T, y: T) => x + y)
+
+    /// The matrix with each element added to `k`.
+    ///
+    /// - k: the scalar
+    /// - a: the matrix
+    +[T: NumberBase[T]](k: T, a: Matrix2[T]) -> Matrix2[T] =>
+        _SCALAR_OPERANDS.apply(a, k, (x: T, y: T) => y + x)
+
+    /// The matrix with `k` subtracted from each element.
+    ///
+    /// - a: the matrix
+    /// - k: the scalar
+    -[T: NumberBase[T]](a: Matrix2[T], k: T) -> Matrix2[T] =>
+        _SCALAR_OPERANDS.apply(a, k, (x: T, y: T) => x - y)
+
+    /// The matrix with each element subtracted from `k`.
+    ///
+    /// - k: the scalar
+    /// - a: the matrix
+    -[T: NumberBase[T]](k: T, a: Matrix2[T]) -> Matrix2[T] =>
+        _SCALAR_OPERANDS.apply(a, k, (x: T, y: T) => y - x)
 
     /// The matrix product: element `[i, j]` is the dot product of row `i`
     /// of `a` and column `j` of `b`. The order in which each element's
@@ -772,6 +859,92 @@ namespace Ghul.LinearAlgebra is
     /// - b: the right matrix
     @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
     hadamard[T: NumberBase[T]](a: Matrix2[T], b: Matrix2[T]) -> Matrix2[T] => a ⊙ b
+
+    /// The vector with each element raised to the power `n`, by repeated
+    /// multiplication: a power of zero gives one. Throws if `n` is negative.
+    ///
+    /// - a: the vector
+    /// - n: the power
+    hadamard_power[T: NumberBase[T]](a: T[], n: int) -> T[] is
+        _SCALAR_OPERANDS.check_power(n)
+
+        let count = a.count
+        let result = _CELLS[T].for_overwrite(count, T.zero)
+
+        for i in 0..count do
+            result[i] = _SCALAR_OPERANDS.power(a[i], n)
+        od
+
+        return result.array
+    si
+
+    /// The matrix with each element raised to the power `n`, by repeated
+    /// multiplication: a power of zero gives one. `a ** n` is the matrix
+    /// power instead. Throws if `n` is negative.
+    ///
+    /// - a: the matrix
+    /// - n: the power
+    hadamard_power[T: NumberBase[T]](a: Matrix2[T], n: int) -> Matrix2[T] is
+        _SCALAR_OPERANDS.check_power(n)
+
+        return _SCALAR_OPERANDS.apply(a, T.one, (x: T, unused: T) => _SCALAR_OPERANDS.power(x, n))
+    si
+
+    // The element-wise operations of a matrix with a scalar that are not
+    // among the kernels.
+    class _SCALAR_OPERANDS is
+        init() is si
+
+        // A matrix of `a`'s shape whose elements are `operation(e, k)` for
+        // each element `e` of `a`.
+        apply[T: NumberBase[T]](a: Matrix2[T], k: T, operation: (T, T) -> T) -> Matrix2[T] static is
+            let (rows, columns) = a.lengths
+            let result = _CELLS[T].for_overwrite(rows * columns, T.zero)
+
+            if let ca = _CELLS[T].stored(a) then
+                for i in 0..ca.count do
+                    result[i] = operation(ca[i], k)
+                od
+            else
+                for r in 0..rows do
+                    for c in 0..columns do
+                        result[r * columns + c] = operation(a[r, c], k)
+                    od
+                od
+            fi
+
+            return result.matrix(rows, columns)
+        si
+
+        // Throws if `n` is negative.
+        check_power(n: int) static is
+            if n < 0 then
+                throw Ghul.ArgumentOutOfRangeException("n", "{n} is not a power: it is below zero")
+            fi
+        si
+
+        // `x` raised to the power `n`, by repeated squaring; `n` is not
+        // negative.
+        power[T: NumberBase[T]](x: T, n: int) -> T static is
+            let result mut = T.one
+            let base mut = x
+            let remaining mut = n
+
+            while remaining > 0 do
+                if remaining % 2 == 1 then
+                    result = result * base
+                fi
+
+                remaining = remaining / 2
+
+                if remaining > 0 then
+                    base = base * base
+                fi
+            od
+
+            return result
+        si
+    si
 
     // Gauss-Jordan elimination over a working copy, for the element types
     // with exact or floating-point division. `magnitude` chooses the pivot:

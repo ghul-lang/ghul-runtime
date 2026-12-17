@@ -69,3 +69,12 @@ write_line(refused(() is let r = a * identity[int](3); si))
 write_line(refused(() is let r = trace(ARRAY_2([[1, 2, 3]])); si))
 write_line(refused(() is let r = a ** -1; si))
 write_line(refused(() is let r = inverse(ARRAY_2([[1.0, 2.0], [2.0, 4.0]])); si))
+
+// element-wise division and power, and a scalar added to or subtracted from
+// a matrix
+let num: int[,] = [[2, 4], [6, 8]]
+let den: int[,] = [[1, 2], [3, 4]]
+write_line("{[8, 9, 10] / [2, 3, 4]} {hadamard_power([1.5, 2.0], 2)} {num / den} {hadamard_power(den, 2)}")
+write_line("{num + 1} {10 + den} {num - 1} {10 - den} {MATRIX([[1.0, 2.0]]) - 0.5}")
+write_line(refused(() is let r = num / ARRAY_2([[1, 2, 3]]); si))
+write_line(refused(() is let r = hadamard_power(den, -1); si))

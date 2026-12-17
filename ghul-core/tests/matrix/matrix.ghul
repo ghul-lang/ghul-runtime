@@ -88,3 +88,20 @@ let lettered = ["ab", "cd"] |> map(s => s |> LIST()) |> MATRIX()
 lettered[1, 0] = 'x'
 write_line("{piped} {piped.lengths} {lettered} {(0..0 |> map(i => [i]) |> MATRIX_2()).lengths}")
 write_line("{refuses(() is 1::2 |> map(n => repeat(0, n) |> LIST()) |> MATRIX(); si)}")
+
+// a MATRIX_2's rows can be assigned and swapped, a matrix can be built from a
+// function of its row and column, and a minor is a view without one row and
+// one column
+let rows = MATRIX([[1, 2, 3], [4, 5, 6]])
+rows[0] = [7, 8, 9]
+rows.swap_rows(0, 1)
+write_line("{rows} {refuses(() is rows[0] = [1, 2]; si)} {refuses(() is rows.swap_rows(0, 2); si)}")
+
+let table = ((r, c) => r * 10 + c) |> ARRAY_2(2, 3)
+let unit = MATRIX_2((r, c) => if r == c then 1.0 else 0.0 fi, 2, 2)
+write_line("{table} {unit} {((r: int, c: int) => r - c) |> MATRIX(2, 2)}")
+
+let nine = MATRIX([[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+let minor = nine.minor(1, 0)
+nine[2, 2] = 0
+write_line("{minor} {minor.lengths} {minor[1, 0]} {minor.minor(0, 1)} {refuses(() is nine.minor(3, 0); si)}")

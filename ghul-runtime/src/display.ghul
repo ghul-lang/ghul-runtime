@@ -407,6 +407,8 @@ namespace Ghul is
                 definition == typeof(Collections._MATRIX_TRANSPOSE[_]) \/
                 definition == typeof(Collections._MATRIX_COLUMNS[_]) \/
                 definition == typeof(Collections._MATRIX_COLUMN[_]) \/
+                definition == typeof(Collections._MATRIX_MINOR[_]) \/
+                definition == typeof(Collections._MATRIX_MINOR_ROW[_]) \/
                 definition == typeof(Collections.VECTOR[_]) \/
                 definition == typeof(Ghul.Pipes.LIST_SLICE[_])
         si

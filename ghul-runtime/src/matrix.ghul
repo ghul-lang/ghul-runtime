@@ -25,6 +25,14 @@ namespace Collections is
         /// reads `self[j, i]`. A read-only view, not a copy, so it shows later
         /// changes to the matrix; `ARRAY_2(m.transpose)` copies it.
         transpose: Matrix2[T] => _MATRIX_TRANSPOSE[T](self)
+
+        /// The matrix without row `row` and column `column`. A read-only view,
+        /// not a copy, so it shows later changes to the matrix;
+        /// `ARRAY_2(m.minor(0, 0))` copies it. Throws if either is out of range.
+        ///
+        /// - row: the row to leave out
+        /// - column: the column to leave out
+        minor(row: int, column: int) -> Matrix2[T] => _MATRIX_MINOR[T](self, row, column)
     si
 
     /// A read-only three-dimensional array: planes of equal shape. It is a
@@ -236,6 +244,100 @@ namespace Collections is
         iterator: Iterator[T] => LIST_SLICE_ITERATOR[T](self, 0, count)
     si
 
+    // `matrix` without row `row` and column `column`, read through its
+    // two-index indexer, so it is right for any implementation of `Matrix2`.
+    class _MATRIX_MINOR[T]: Matrix2[T] is
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the rows, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
+        _matrix: Matrix2[T]
+        _row: int
+        _column: int
+
+        init(matrix: Matrix2[T], row: int, column: int) is
+            let (rows, columns) = matrix.lengths
+
+            _MATRIX_EXTENTS.check_index(row, rows, "row")
+            _MATRIX_EXTENTS.check_index(column, columns, "column")
+
+            _matrix = matrix
+            _row = row
+            _column = column
+        si
+
+        lengths: (rows: int, columns: int) is
+            let (rows, columns) = _matrix.lengths
+
+            return (rows = rows - 1, columns = columns - 1)
+        si
+
+        count: int => _matrix.lengths.rows - 1
+
+        elements: Iterable[T] => self |> flat_map(row => row)
+
+        [row: int]: T[] pure is
+            _MATRIX_EXTENTS.check_index(row, count, "row")
+
+            return _MATRIX_MINOR_ROW[T](_matrix, _source_row(row), _column)
+        si
+
+        [row: int, column: int]: T is
+            let (rows, columns) = lengths
+
+            if uint(row) >= uint(rows) \/ uint(column) >= uint(columns) then
+                _MATRIX_EXTENTS.throw_out_of_range(row, column, rows, columns)
+            fi
+
+            return _matrix[_source_row(row), if column < _column then column else column + 1 fi]
+        si
+
+        _source_row(row: int) -> int => if row < _row then row else row + 1 fi
+
+        iterator: Iterator[T[]] => LIST_SLICE_ITERATOR[T[]](self, 0, count)
+
+        =~(other: Matrix2[T]) -> bool pure => _MATRIX_EXTENTS.equal(self, other)
+
+        get_hash_code() -> int => _MATRIX_EXTENTS.hash(self)
+    si
+
+    // Row `row` of `matrix` without the element at `column`.
+    class _MATRIX_MINOR_ROW[T]: List[T], KnownCount is
+        /// Renders the elements, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the elements, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
+        _matrix: Matrix2[T]
+        _row: int
+        _column: int
+
+        init(matrix: Matrix2[T], row: int, column: int) is
+            _matrix = matrix
+            _row = row
+            _column = column
+        si
+
+        count: int => _matrix.lengths.columns - 1
+
+        known_count: int? => count
+
+        [column: int]: T pure is
+            _MATRIX_EXTENTS.check_index(column, count, "column")
+
+            return _matrix[_row, if column < _column then column else column + 1 fi]
+        si
+
+        iterator: Iterator[T] => LIST_SLICE_ITERATOR[T](self, 0, count)
+    si
+
     /// A read-only two-dimensional array, which an array literal of rows
     /// builds where a `T[,]` is expected.
     class ARRAY_2[T]: MATRIX_2_VIEW[T] is
@@ -292,6 +394,25 @@ namespace Collections is
         /// - columns: the number of elements in each row
         init(source: T{}, rows: int, columns: int) is
             let array = _ARRAY_2_CELLS[T].array_of(source, rows, columns)
+
+            super.init(array, 0, rows, columns)
+
+            _height = rows
+            _width = columns
+
+            _array = array
+        si
+
+        /// An array of `rows` rows of `columns` elements, where the element in
+        /// row `r` at column `c` is `cell(r, c)`, called once for each, row by
+        /// row: `((r, c) => r * c) |> ARRAY_2(9, 9)`. Throws if `rows` or
+        /// `columns` is negative.
+        ///
+        /// - cell: the element for a row and column
+        /// - rows: the number of rows
+        /// - columns: the number of elements in each row
+        init(cell: (int, int) -> T, rows: int, columns: int) is
+            let array = _ARRAY_2_CELLS[T].array_of(_MATRIX_EXTENTS.cells(cell, rows, columns), rows, columns)
 
             super.init(array, 0, rows, columns)
 
@@ -395,6 +516,25 @@ namespace Collections is
             _store = store
         si
 
+        /// A matrix of `rows` rows of `columns` elements, where the element in
+        /// row `r` at column `c` starts as `cell(r, c)`, called once for each,
+        /// row by row: `((r, c) => if r == c then 1 else 0 fi) |> MATRIX_2(3, 3)`.
+        /// Throws if `rows` or `columns` is negative.
+        ///
+        /// - cell: the element for a row and column
+        /// - rows: the number of rows
+        /// - columns: the number of elements in each row
+        init(cell: (int, int) -> T, rows: int, columns: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(_MATRIX_EXTENTS.cells(cell, rows, columns), [rows, columns]))
+
+            super.init(store, 0, rows, columns)
+
+            _height = rows
+            _width = columns
+
+            _store = store
+        si
+
         // The storage, for the linear-algebra kernels, which only read it:
         // the array that holds the elements off .NET, and null on .NET, where
         // a list holds them. The public `elements` is the view inherited from
@@ -406,8 +546,48 @@ namespace Collections is
         _flat_store: ARRAY[T]? => null
 
         /// Row `row`, as a view of the elements it holds, which shows later
-        /// changes to them. Throws if `row` is out of range.
-        [row: int]: T[] pure => _MATRIX_EXTENTS.row_of(_store, row, _height, _width)
+        /// changes to them. Assigning it copies the elements of the list
+        /// assigned into the row. Throws if `row` is out of range, or if the
+        /// list assigned has a different number of elements from a row.
+        [row: int]: T[] pure => _MATRIX_EXTENTS.row_of(_store, row, _height, _width), = values is _set_row(row, values); si
+
+        /// Exchanges rows `a` and `b` in place. Throws if either is out of
+        /// range.
+        ///
+        /// - a: one row
+        /// - b: the other row
+        swap_rows(a: int, b: int) is
+            _MATRIX_EXTENTS.check_index(a, _height, "row")
+            _MATRIX_EXTENTS.check_index(b, _height, "row")
+
+            if a == b then
+                return
+            fi
+
+            let first = a * _width
+            let second = b * _width
+
+            for c in 0.._width do
+                let held = _store[first + c]
+
+                _set(first + c, _store[second + c])
+                _set(second + c, held)
+            od
+        si
+
+        _set_row(row: int, values: T[]) is
+            _MATRIX_EXTENTS.check_index(row, _height, "row")
+
+            if values.count != _width then
+                throw Ghul.ArgumentOutOfRangeException("values", "a row of {values.count} elements can't be assigned to a matrix with {_width} columns")
+            fi
+
+            let start = row * _width
+
+            for c in 0.._width do
+                _set(start + c, values[c])
+            od
+        si
 
         /// The element in `row` at `column`, which can be assigned. Throws if
         /// either is out of range.
@@ -744,6 +924,22 @@ namespace Collections is
     class _MATRIX_EXTENTS is
         init() is si
 
+        // The elements `cell` gives for `rows` rows of `columns`, row by row.
+        // Throws if either extent is negative, before `cell` is called.
+        cells[T](cell: (int, int) -> T, rows: int, columns: int) -> T{} static is
+            check([rows, columns])
+
+            return _cell_elements(cell, rows, columns)
+        si
+
+        _cell_elements[T](cell: (int, int) -> T, rows: int, columns: int) -> T{} static is
+            for r in 0..rows do
+                for c in 0..columns do
+                    yield cell(r, c)
+                od
+            od
+        si
+
         // The storage for a read-only matrix of `count` elements taken from
         // `source`, where `source` is an array of exactly that many and
         // `valid` says the extents are: a copy of the array, made without a
@@ -999,6 +1195,16 @@ namespace Collections is
     /// - columns: the number of elements in each row
     @suppress("non-snake-case-name")
     MATRIX[T](source: T{}, rows: int, columns: int) -> MATRIX_2[T] => MATRIX_2[T](source, rows, columns)
+
+    /// A mutable matrix of `rows` rows of `columns` elements, where the
+    /// element in row `r` at column `c` starts as `cell(r, c)`, called once
+    /// for each, row by row: `((r, c) => r + c) |> MATRIX(3, 4)`.
+    ///
+    /// - cell: the element for a row and column
+    /// - rows: the number of rows
+    /// - columns: the number of elements in each row
+    @suppress("non-snake-case-name")
+    MATRIX[T](cell: (int, int) -> T, rows: int, columns: int) -> MATRIX_2[T] => MATRIX_2[T](cell, rows, columns)
 
     /// A mutable three-dimensional matrix copied from `planes`, which must all
     /// have the same shape. A list of planes is also a list of rows of lists,
