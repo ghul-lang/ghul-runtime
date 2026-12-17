@@ -371,5 +371,78 @@ namespace Tests is
             are_equal("[[5, 6], [7, 8]]", c[1].to_string())
             are_equal("[0, 0, 0]", (repeat(0) |> VECTOR(3)).to_string())
         si
+        @Test()
+        Matrix2_RowAssignmentAndSwap_ChangeWholeRows() is
+            let m = MATRIX([[1, 2, 3], [4, 5, 6]])
+
+            m[0] = [7, 8, 9]
+            m.swap_rows(0, 1)
+            m.swap_rows(1, 1)
+
+            are_equal("[[4, 5, 6], [7, 8, 9]]", m.to_string())
+
+            m[1] = m[0]
+
+            are_equal("[[4, 5, 6], [4, 5, 6]]", m.to_string())
+        si
+
+        @Test()
+        Matrix2_RowAssignmentOrSwap_OutOfRange_Throws() is
+            let m = MATRIX([[1, 2], [3, 4]])
+
+            is_true(_throws(() is m[0] = [1, 2, 3]; si))
+            is_true(_throws(() is m[2] = [1, 2]; si))
+            is_true(_throws(() => m.swap_rows(0, 2)))
+            is_true(_throws(() => m.swap_rows(-1, 0)))
+
+            are_equal("[[1, 2], [3, 4]]", m.to_string())
+        si
+
+        @Test()
+        Matrices_FromACellFunction_CallItForEachElement() is
+            let a = ARRAY_2((r, c) => r * 10 + c, 2, 3)
+            let m = ((r, c) => if r == c then 1 else 0 fi) |> MATRIX_2(3, 3)
+            let built = ((r: int, c: int) => "{r}{c}") |> MATRIX(1, 2)
+            let piped = ((r, c) => r - c) |> ARRAY_2(2, 2)
+
+            are_equal("[[0, 1, 2], [10, 11, 12]]", a.to_string())
+            are_equal("[[1, 0, 0], [0, 1, 0], [0, 0, 1]]", m.to_string())
+            are_equal("[[00, 01]]", built.to_string())
+            are_equal("[[0, -1], [1, 0]]", piped.to_string())
+            are_equal("[]", MATRIX_2((r, c) => r, 0, 4).to_string())
+            is_true(_throws(() => MATRIX_2((r, c) => r, -1, 2)))
+        si
+
+        @Test()
+        Matrix2_Minor_LeavesOutOneRowAndColumn() is
+            let m = MATRIX([[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+            let minor = m.minor(1, 0)
+
+            are_equal("[[2, 3], [8, 9]]", minor.to_string())
+            are_equal(2, minor.lengths.rows)
+            are_equal(2, minor.lengths.columns)
+            are_equal(9, minor[1, 1])
+            are_equal("[8, 9]", minor[1].to_string())
+            are_equal("2 3 8 9", minor.elements |> join(" "))
+            are_equal("[[3]]", minor.minor(1, 0).to_string())
+
+            m[2, 2] = 0
+
+            are_equal("[[2, 3], [8, 0]]", minor.to_string())
+            are_equal("[[1, 3], [7, 9]]", ARRAY_2([[1, 2, 3], [4, 5, 6], [7, 8, 9]]).minor(1, 1).to_string())
+            is_true(_throws(() => m.minor(3, 0)))
+            is_true(_throws(() => m.minor(0, -1)))
+            is_true(_throws(() => minor[2, 0]))
+        si
+
+        _throws(action: () -> void) -> bool is
+            try
+                action()
+            catch e: Ghul.ArgumentException
+                return true
+            yrt
+
+            return false
+        si
     si
 si
