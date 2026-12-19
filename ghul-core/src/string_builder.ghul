@@ -20,10 +20,15 @@ namespace Text is
         si
 
         /// A builder with room for `capacity` code units before it has to
-        /// grow.
+        /// grow. Throws `ArgumentOutOfRangeException` if `capacity` is
+        /// negative.
         ///
         /// - capacity: the number of code units to make room for
         init(capacity: int) is
+            if capacity < 0 then
+                throw Ghul.ArgumentOutOfRangeException("capacity", "the capacity is negative")
+            fi
+
             _chars = Ghul._array_new[char](if capacity > _INITIAL_CAPACITY then capacity else _INITIAL_CAPACITY fi)
         si
 

@@ -90,6 +90,8 @@ the member's own body and holds overrides to nothing, the member is marked
   edit
 - `tests/string-builder-append-range` — appending part of a string to a builder, and the
   ranges it rejects, against .NET's output
+- `tests/negative-widths` — padding to a negative width and a builder with a negative
+  capacity, which throw as on .NET
 - `tests/string_members` — the string members: search, trim, split, replace,
   padding, casing and comparison
 - `tests/string_hash` — strings that are `=~` hash alike, and a union with a

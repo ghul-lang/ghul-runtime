@@ -1,0 +1,12 @@
+pad_left 5: [   ab]
+pad_left 1: [ab]
+pad_left 0: [ab]
+pad_left -3: out of range
+pad_left -1 '.': out of range
+pad_right 5: [ab...]
+pad_right 0: [ab]
+pad_right -3: out of range
+pad_right -1 '.': out of range
+capacity 0: [x]
+capacity 100: [x]
+capacity -3: out of range
