@@ -1,0 +1,1362 @@
+namespace Collections is
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+    use Ghul.Pipes
+    use Ghul.Pipes.LIST_SLICE
+
+    // Arrays of four to seven dimensions. Each rank has a read-only trait,
+    // a view, a read-only array and a mutable matrix, as ranks 2 and 3 do;
+    // here every rank keeps its extents in an array, and _MATRIX_N holds the
+    // arithmetic they share.
+
+    /// A read-only four-dimensional array, with the last index varying
+    /// fastest. It is a list of its parts along the first dimension, each a
+    /// three-dimensional array, so `m[i]` is part `i`, and
+    /// `m[i0, i1, i2, i3]` reads one element. Dimensions are numbered
+    /// from 0, outermost first.
+    trait Matrix4[T: out]: List[Matrix3[T]] is
+        /// The extent of each dimension, outermost first.
+        lengths: (int, int, int, int)
+
+        /// Every element, with the last index varying fastest.
+        elements: Iterable[T]
+
+        /// The number of dimensions: 4.
+        rank: int => 4
+
+        /// The extent of each dimension, outermost first, as a list.
+        extents: int[] => (let (e0, e1, e2, e3) = lengths; [e0, e1, e2, e3])
+
+        /// The element at `i0` to `i3`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int]: T => self[i0][i1, i2, i3]
+    si
+
+    /// A read-only four-dimensional view of the elements of `cells` from
+    /// `offset`, with the last index varying fastest. Nothing is copied, so a
+    /// later change to `cells` shows through the view.
+    class MATRIX_4_VIEW[T]: Matrix4[T] is
+        /// Renders the parts, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the parts, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
+        _cells: List[T]
+        _offset: int
+        _extents: ARRAY[int]
+
+        /// A view of `cells` from `offset`. Throws if any extent is negative.
+        ///
+        /// - cells: the elements, with the last index varying fastest
+        /// - offset: where the first element is in `cells`
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of the last dimension
+        init(cells: List[T], offset: int, e0: int, e1: int, e2: int, e3: int) is
+            _extents = _MATRIX_N.extents([e0, e1, e2, e3])
+            _cells = cells
+            _offset = offset
+        si
+
+        /// The extent of each dimension, outermost first.
+        lengths: (int, int, int, int) => (_extents[0], _extents[1], _extents[2], _extents[3])
+
+        /// The extent of the first dimension.
+        count: int => _extents[0]
+
+        /// Every element, with the last index varying fastest.
+        elements: Iterable[T] => LIST_SLICE[T](_cells, _offset, _MATRIX_N.size(_extents))
+
+        /// Part `i0` along the first dimension, as a view of the elements
+        /// it holds. Throws if `i0` is out of range.
+        [i0: int]: Matrix3[T] pure => MATRIX_3_VIEW[T](_cells, _MATRIX_N.part_offset(_offset, _extents, i0), _extents[1], _extents[2], _extents[3])
+
+        /// The element at `i0` to `i3`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int]: T => _cells[_offset + _MATRIX_N.position(_extents, i0, i1, i2, i3)]
+
+        /// Iterates the parts along the first dimension, in order.
+        iterator: Iterator[Matrix3[T]] is
+            let parts = LIST[Matrix3[T]]()
+
+            for part in 0.._extents[0] do
+                parts.add(self[part])
+            od
+
+            return parts.iterator
+        si
+
+        /// Whether `other` has the same extents and equal elements in the same
+        /// places.
+        =~(other: Matrix4[T]) -> bool pure => _MATRIX_N.equal(_extents, elements, other.extents, other.elements)
+
+        /// A hash of the extents and the elements, alike for arrays that are
+        /// equal.
+        get_hash_code() -> int => _MATRIX_N.hash(_extents, elements)
+    si
+
+    /// A read-only four-dimensional array, which an array literal builds
+    /// where a `T[,,,]` is expected.
+    class ARRAY_4[T]: MATRIX_4_VIEW[T] is
+        _array: ARRAY[T]
+        _shape: ARRAY[int]
+
+        /// An array copied from `parts`, which must all have the same shape.
+        /// Throws if they don't.
+        ///
+        /// - parts: the parts along the first dimension, in order
+        init(parts: T[][][][]) is
+            let (cells, extents) = _MATRIX_N.flatten_4(parts)
+            let array = cells.to_array()
+
+            super.init(array, 0, extents[0], extents[1], extents[2], extents[3])
+
+            _array = array
+            _shape = _MATRIX_N.extents(extents)
+        si
+
+        /// An array with the extents given, taken from the first elements of
+        /// `source`, with the last index varying fastest; any further elements
+        /// are left unread, so `source` can be unbounded. Throws if `source`
+        /// has fewer.
+        ///
+        /// - source: the elements, with the last index varying fastest
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of the last dimension
+        init(source: T{}, e0: int, e1: int, e2: int, e3: int) is
+            let array = _MATRIX_N.array_of(source, [e0, e1, e2, e3])
+
+            super.init(array, 0, e0, e1, e2, e3)
+
+            _array = array
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3])
+        si
+
+        /// An array with the extents given, where the element at
+        /// `i0` to `i3` is `cell(i0, i1, i2, i3)`, called once for
+        /// each, with the last index varying fastest. Throws if any extent is
+        /// negative.
+        ///
+        /// - cell: the element for its indices
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of the last dimension
+        init(cell: (int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int) is
+            let array = _MATRIX_EXTENTS.take(_MATRIX_N.cells(cell, e0, e1, e2, e3), [e0, e1, e2, e3]).to_array()
+
+            super.init(array, 0, e0, e1, e2, e3)
+
+            _array = array
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3])
+        si
+
+        /// The element at `i0` to `i3`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int]: T => _array[_MATRIX_N.position(_shape, i0, i1, i2, i3)]
+    si
+
+    /// A mutable four-dimensional array: `m[i0, i1, i2, i3] = v` sets one
+    /// element. Build one with `MATRIX(...)`.
+    class MATRIX_4[T]: MATRIX_4_VIEW[T] is
+        // The elements, held where they can be written in place, as
+        // MATRIX_2 holds them.
+        @IF.dotnet()
+        _store: LIST[T]
+
+        @IF.not.dotnet()
+        _store: ARRAY[T]
+        _shape: ARRAY[int]
+
+        /// A matrix copied from `parts`, which must all have the same shape.
+        /// Throws if they don't.
+        ///
+        /// - parts: the parts along the first dimension, in order
+        init(parts: T[][][][]) is
+            let (cells, extents) = _MATRIX_N.flatten_4(parts)
+            let store = _MATRIX_EXTENTS.store_of(cells)
+
+            super.init(store, 0, extents[0], extents[1], extents[2], extents[3])
+
+            _store = store
+            _shape = _MATRIX_N.extents(extents)
+        si
+
+        /// A matrix with the extents given, taken from the first elements of
+        /// `source`, with the last index varying fastest; any further elements
+        /// are left unread, so `source` can be unbounded. Throws if `source`
+        /// has fewer: `repeat(0) |> MATRIX(2, 3, 4, 5)`.
+        ///
+        /// - source: the elements, with the last index varying fastest
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of the last dimension
+        init(source: T{}, e0: int, e1: int, e2: int, e3: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(source, [e0, e1, e2, e3]))
+
+            super.init(store, 0, e0, e1, e2, e3)
+
+            _store = store
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3])
+        si
+
+        /// A matrix with the extents given, where the element at
+        /// `i0` to `i3` starts as `cell(i0, i1, i2, i3)`, called
+        /// once for each, with the last index varying fastest. Throws if any
+        /// extent is negative.
+        ///
+        /// - cell: the element for its indices
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of the last dimension
+        init(cell: (int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(_MATRIX_N.cells(cell, e0, e1, e2, e3), [e0, e1, e2, e3]))
+
+            super.init(store, 0, e0, e1, e2, e3)
+
+            _store = store
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3])
+        si
+
+        /// The element at `i0` to `i3`, which can be assigned. Throws if any is
+        /// out of range.
+        [i0: int, i1: int, i2: int, i3: int]: T => _store[_MATRIX_N.position(_shape, i0, i1, i2, i3)], = value is _set(_MATRIX_N.position(_shape, i0, i1, i2, i3), value); si
+
+        @IF.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            _store[index] = value
+        si
+
+        @IF.not.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            Ghul._array_set(_store, index, value)
+        si
+    si
+
+    /// A read-only five-dimensional array, with the last index varying
+    /// fastest. It is a list of its parts along the first dimension, each a
+    /// four-dimensional array, so `m[i]` is part `i`, and
+    /// `m[i0, i1, i2, i3, i4]` reads one element. Dimensions are numbered
+    /// from 0, outermost first.
+    trait Matrix5[T: out]: List[Matrix4[T]] is
+        /// The extent of each dimension, outermost first.
+        lengths: (int, int, int, int, int)
+
+        /// Every element, with the last index varying fastest.
+        elements: Iterable[T]
+
+        /// The number of dimensions: 5.
+        rank: int => 5
+
+        /// The extent of each dimension, outermost first, as a list.
+        extents: int[] => (let (e0, e1, e2, e3, e4) = lengths; [e0, e1, e2, e3, e4])
+
+        /// The element at `i0` to `i4`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int]: T => self[i0][i1, i2, i3, i4]
+    si
+
+    /// A read-only five-dimensional view of the elements of `cells` from
+    /// `offset`, with the last index varying fastest. Nothing is copied, so a
+    /// later change to `cells` shows through the view.
+    class MATRIX_5_VIEW[T]: Matrix5[T] is
+        /// Renders the parts, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the parts, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
+        _cells: List[T]
+        _offset: int
+        _extents: ARRAY[int]
+
+        /// A view of `cells` from `offset`. Throws if any extent is negative.
+        ///
+        /// - cells: the elements, with the last index varying fastest
+        /// - offset: where the first element is in `cells`
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of the last dimension
+        init(cells: List[T], offset: int, e0: int, e1: int, e2: int, e3: int, e4: int) is
+            _extents = _MATRIX_N.extents([e0, e1, e2, e3, e4])
+            _cells = cells
+            _offset = offset
+        si
+
+        /// The extent of each dimension, outermost first.
+        lengths: (int, int, int, int, int) => (_extents[0], _extents[1], _extents[2], _extents[3], _extents[4])
+
+        /// The extent of the first dimension.
+        count: int => _extents[0]
+
+        /// Every element, with the last index varying fastest.
+        elements: Iterable[T] => LIST_SLICE[T](_cells, _offset, _MATRIX_N.size(_extents))
+
+        /// Part `i0` along the first dimension, as a view of the elements
+        /// it holds. Throws if `i0` is out of range.
+        [i0: int]: Matrix4[T] pure => MATRIX_4_VIEW[T](_cells, _MATRIX_N.part_offset(_offset, _extents, i0), _extents[1], _extents[2], _extents[3], _extents[4])
+
+        /// The element at `i0` to `i4`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int]: T => _cells[_offset + _MATRIX_N.position(_extents, i0, i1, i2, i3, i4)]
+
+        /// Iterates the parts along the first dimension, in order.
+        iterator: Iterator[Matrix4[T]] is
+            let parts = LIST[Matrix4[T]]()
+
+            for part in 0.._extents[0] do
+                parts.add(self[part])
+            od
+
+            return parts.iterator
+        si
+
+        /// Whether `other` has the same extents and equal elements in the same
+        /// places.
+        =~(other: Matrix5[T]) -> bool pure => _MATRIX_N.equal(_extents, elements, other.extents, other.elements)
+
+        /// A hash of the extents and the elements, alike for arrays that are
+        /// equal.
+        get_hash_code() -> int => _MATRIX_N.hash(_extents, elements)
+    si
+
+    /// A read-only five-dimensional array, which an array literal builds
+    /// where a `T[,,,,]` is expected.
+    class ARRAY_5[T]: MATRIX_5_VIEW[T] is
+        _array: ARRAY[T]
+        _shape: ARRAY[int]
+
+        /// An array copied from `parts`, which must all have the same shape.
+        /// Throws if they don't.
+        ///
+        /// - parts: the parts along the first dimension, in order
+        init(parts: T[][][][][]) is
+            let (cells, extents) = _MATRIX_N.flatten_5(parts)
+            let array = cells.to_array()
+
+            super.init(array, 0, extents[0], extents[1], extents[2], extents[3], extents[4])
+
+            _array = array
+            _shape = _MATRIX_N.extents(extents)
+        si
+
+        /// An array with the extents given, taken from the first elements of
+        /// `source`, with the last index varying fastest; any further elements
+        /// are left unread, so `source` can be unbounded. Throws if `source`
+        /// has fewer.
+        ///
+        /// - source: the elements, with the last index varying fastest
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of the last dimension
+        init(source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int) is
+            let array = _MATRIX_N.array_of(source, [e0, e1, e2, e3, e4])
+
+            super.init(array, 0, e0, e1, e2, e3, e4)
+
+            _array = array
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4])
+        si
+
+        /// An array with the extents given, where the element at
+        /// `i0` to `i4` is `cell(i0, i1, i2, i3, i4)`, called once for
+        /// each, with the last index varying fastest. Throws if any extent is
+        /// negative.
+        ///
+        /// - cell: the element for its indices
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of the last dimension
+        init(cell: (int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int) is
+            let array = _MATRIX_EXTENTS.take(_MATRIX_N.cells(cell, e0, e1, e2, e3, e4), [e0, e1, e2, e3, e4]).to_array()
+
+            super.init(array, 0, e0, e1, e2, e3, e4)
+
+            _array = array
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4])
+        si
+
+        /// The element at `i0` to `i4`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int]: T => _array[_MATRIX_N.position(_shape, i0, i1, i2, i3, i4)]
+    si
+
+    /// A mutable five-dimensional array: `m[i0, i1, i2, i3, i4] = v` sets one
+    /// element. Build one with `MATRIX(...)`.
+    class MATRIX_5[T]: MATRIX_5_VIEW[T] is
+        // The elements, held where they can be written in place, as
+        // MATRIX_2 holds them.
+        @IF.dotnet()
+        _store: LIST[T]
+
+        @IF.not.dotnet()
+        _store: ARRAY[T]
+        _shape: ARRAY[int]
+
+        /// A matrix copied from `parts`, which must all have the same shape.
+        /// Throws if they don't.
+        ///
+        /// - parts: the parts along the first dimension, in order
+        init(parts: T[][][][][]) is
+            let (cells, extents) = _MATRIX_N.flatten_5(parts)
+            let store = _MATRIX_EXTENTS.store_of(cells)
+
+            super.init(store, 0, extents[0], extents[1], extents[2], extents[3], extents[4])
+
+            _store = store
+            _shape = _MATRIX_N.extents(extents)
+        si
+
+        /// A matrix with the extents given, taken from the first elements of
+        /// `source`, with the last index varying fastest; any further elements
+        /// are left unread, so `source` can be unbounded. Throws if `source`
+        /// has fewer: `repeat(0) |> MATRIX(2, 3, 4, 5, 6)`.
+        ///
+        /// - source: the elements, with the last index varying fastest
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of the last dimension
+        init(source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(source, [e0, e1, e2, e3, e4]))
+
+            super.init(store, 0, e0, e1, e2, e3, e4)
+
+            _store = store
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4])
+        si
+
+        /// A matrix with the extents given, where the element at
+        /// `i0` to `i4` starts as `cell(i0, i1, i2, i3, i4)`, called
+        /// once for each, with the last index varying fastest. Throws if any
+        /// extent is negative.
+        ///
+        /// - cell: the element for its indices
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of the last dimension
+        init(cell: (int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(_MATRIX_N.cells(cell, e0, e1, e2, e3, e4), [e0, e1, e2, e3, e4]))
+
+            super.init(store, 0, e0, e1, e2, e3, e4)
+
+            _store = store
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4])
+        si
+
+        /// The element at `i0` to `i4`, which can be assigned. Throws if any is
+        /// out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int]: T => _store[_MATRIX_N.position(_shape, i0, i1, i2, i3, i4)], = value is _set(_MATRIX_N.position(_shape, i0, i1, i2, i3, i4), value); si
+
+        @IF.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            _store[index] = value
+        si
+
+        @IF.not.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            Ghul._array_set(_store, index, value)
+        si
+    si
+
+    /// A read-only six-dimensional array, with the last index varying
+    /// fastest. It is a list of its parts along the first dimension, each a
+    /// five-dimensional array, so `m[i]` is part `i`, and
+    /// `m[i0, i1, i2, i3, i4, i5]` reads one element. Dimensions are numbered
+    /// from 0, outermost first.
+    trait Matrix6[T: out]: List[Matrix5[T]] is
+        /// The extent of each dimension, outermost first.
+        lengths: (int, int, int, int, int, int)
+
+        /// Every element, with the last index varying fastest.
+        elements: Iterable[T]
+
+        /// The number of dimensions: 6.
+        rank: int => 6
+
+        /// The extent of each dimension, outermost first, as a list.
+        extents: int[] => (let (e0, e1, e2, e3, e4, e5) = lengths; [e0, e1, e2, e3, e4, e5])
+
+        /// The element at `i0` to `i5`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int, i5: int]: T => self[i0][i1, i2, i3, i4, i5]
+    si
+
+    /// A read-only six-dimensional view of the elements of `cells` from
+    /// `offset`, with the last index varying fastest. Nothing is copied, so a
+    /// later change to `cells` shows through the view.
+    class MATRIX_6_VIEW[T]: Matrix6[T] is
+        /// Renders the parts, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the parts, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
+        _cells: List[T]
+        _offset: int
+        _extents: ARRAY[int]
+
+        /// A view of `cells` from `offset`. Throws if any extent is negative.
+        ///
+        /// - cells: the elements, with the last index varying fastest
+        /// - offset: where the first element is in `cells`
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of the last dimension
+        init(cells: List[T], offset: int, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) is
+            _extents = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5])
+            _cells = cells
+            _offset = offset
+        si
+
+        /// The extent of each dimension, outermost first.
+        lengths: (int, int, int, int, int, int) => (_extents[0], _extents[1], _extents[2], _extents[3], _extents[4], _extents[5])
+
+        /// The extent of the first dimension.
+        count: int => _extents[0]
+
+        /// Every element, with the last index varying fastest.
+        elements: Iterable[T] => LIST_SLICE[T](_cells, _offset, _MATRIX_N.size(_extents))
+
+        /// Part `i0` along the first dimension, as a view of the elements
+        /// it holds. Throws if `i0` is out of range.
+        [i0: int]: Matrix5[T] pure => MATRIX_5_VIEW[T](_cells, _MATRIX_N.part_offset(_offset, _extents, i0), _extents[1], _extents[2], _extents[3], _extents[4], _extents[5])
+
+        /// The element at `i0` to `i5`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int, i5: int]: T => _cells[_offset + _MATRIX_N.position(_extents, i0, i1, i2, i3, i4, i5)]
+
+        /// Iterates the parts along the first dimension, in order.
+        iterator: Iterator[Matrix5[T]] is
+            let parts = LIST[Matrix5[T]]()
+
+            for part in 0.._extents[0] do
+                parts.add(self[part])
+            od
+
+            return parts.iterator
+        si
+
+        /// Whether `other` has the same extents and equal elements in the same
+        /// places.
+        =~(other: Matrix6[T]) -> bool pure => _MATRIX_N.equal(_extents, elements, other.extents, other.elements)
+
+        /// A hash of the extents and the elements, alike for arrays that are
+        /// equal.
+        get_hash_code() -> int => _MATRIX_N.hash(_extents, elements)
+    si
+
+    /// A read-only six-dimensional array, which an array literal builds
+    /// where a `T[,,,,,]` is expected.
+    class ARRAY_6[T]: MATRIX_6_VIEW[T] is
+        _array: ARRAY[T]
+        _shape: ARRAY[int]
+
+        /// An array copied from `parts`, which must all have the same shape.
+        /// Throws if they don't.
+        ///
+        /// - parts: the parts along the first dimension, in order
+        init(parts: T[][][][][][]) is
+            let (cells, extents) = _MATRIX_N.flatten_6(parts)
+            let array = cells.to_array()
+
+            super.init(array, 0, extents[0], extents[1], extents[2], extents[3], extents[4], extents[5])
+
+            _array = array
+            _shape = _MATRIX_N.extents(extents)
+        si
+
+        /// An array with the extents given, taken from the first elements of
+        /// `source`, with the last index varying fastest; any further elements
+        /// are left unread, so `source` can be unbounded. Throws if `source`
+        /// has fewer.
+        ///
+        /// - source: the elements, with the last index varying fastest
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of the last dimension
+        init(source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) is
+            let array = _MATRIX_N.array_of(source, [e0, e1, e2, e3, e4, e5])
+
+            super.init(array, 0, e0, e1, e2, e3, e4, e5)
+
+            _array = array
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5])
+        si
+
+        /// An array with the extents given, where the element at
+        /// `i0` to `i5` is `cell(i0, i1, i2, i3, i4, i5)`, called once for
+        /// each, with the last index varying fastest. Throws if any extent is
+        /// negative.
+        ///
+        /// - cell: the element for its indices
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of the last dimension
+        init(cell: (int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) is
+            let array = _MATRIX_EXTENTS.take(_MATRIX_N.cells(cell, e0, e1, e2, e3, e4, e5), [e0, e1, e2, e3, e4, e5]).to_array()
+
+            super.init(array, 0, e0, e1, e2, e3, e4, e5)
+
+            _array = array
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5])
+        si
+
+        /// The element at `i0` to `i5`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int, i5: int]: T => _array[_MATRIX_N.position(_shape, i0, i1, i2, i3, i4, i5)]
+    si
+
+    /// A mutable six-dimensional array: `m[i0, i1, i2, i3, i4, i5] = v` sets one
+    /// element. Build one with `MATRIX(...)`.
+    class MATRIX_6[T]: MATRIX_6_VIEW[T] is
+        // The elements, held where they can be written in place, as
+        // MATRIX_2 holds them.
+        @IF.dotnet()
+        _store: LIST[T]
+
+        @IF.not.dotnet()
+        _store: ARRAY[T]
+        _shape: ARRAY[int]
+
+        /// A matrix copied from `parts`, which must all have the same shape.
+        /// Throws if they don't.
+        ///
+        /// - parts: the parts along the first dimension, in order
+        init(parts: T[][][][][][]) is
+            let (cells, extents) = _MATRIX_N.flatten_6(parts)
+            let store = _MATRIX_EXTENTS.store_of(cells)
+
+            super.init(store, 0, extents[0], extents[1], extents[2], extents[3], extents[4], extents[5])
+
+            _store = store
+            _shape = _MATRIX_N.extents(extents)
+        si
+
+        /// A matrix with the extents given, taken from the first elements of
+        /// `source`, with the last index varying fastest; any further elements
+        /// are left unread, so `source` can be unbounded. Throws if `source`
+        /// has fewer: `repeat(0) |> MATRIX(2, 3, 4, 5, 6, 7)`.
+        ///
+        /// - source: the elements, with the last index varying fastest
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of the last dimension
+        init(source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(source, [e0, e1, e2, e3, e4, e5]))
+
+            super.init(store, 0, e0, e1, e2, e3, e4, e5)
+
+            _store = store
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5])
+        si
+
+        /// A matrix with the extents given, where the element at
+        /// `i0` to `i5` starts as `cell(i0, i1, i2, i3, i4, i5)`, called
+        /// once for each, with the last index varying fastest. Throws if any
+        /// extent is negative.
+        ///
+        /// - cell: the element for its indices
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of the last dimension
+        init(cell: (int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(_MATRIX_N.cells(cell, e0, e1, e2, e3, e4, e5), [e0, e1, e2, e3, e4, e5]))
+
+            super.init(store, 0, e0, e1, e2, e3, e4, e5)
+
+            _store = store
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5])
+        si
+
+        /// The element at `i0` to `i5`, which can be assigned. Throws if any is
+        /// out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int, i5: int]: T => _store[_MATRIX_N.position(_shape, i0, i1, i2, i3, i4, i5)], = value is _set(_MATRIX_N.position(_shape, i0, i1, i2, i3, i4, i5), value); si
+
+        @IF.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            _store[index] = value
+        si
+
+        @IF.not.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            Ghul._array_set(_store, index, value)
+        si
+    si
+
+    /// A read-only seven-dimensional array, with the last index varying
+    /// fastest. It is a list of its parts along the first dimension, each a
+    /// six-dimensional array, so `m[i]` is part `i`, and
+    /// `m[i0, i1, i2, i3, i4, i5, i6]` reads one element. Dimensions are numbered
+    /// from 0, outermost first.
+    trait Matrix7[T: out]: List[Matrix6[T]] is
+        /// The extent of each dimension, outermost first.
+        lengths: (int, int, int, int, int, int, int)
+
+        /// Every element, with the last index varying fastest.
+        elements: Iterable[T]
+
+        /// The number of dimensions: 7.
+        rank: int => 7
+
+        /// The extent of each dimension, outermost first, as a list.
+        extents: int[] => (let (e0, e1, e2, e3, e4, e5, e6) = lengths; [e0, e1, e2, e3, e4, e5, e6])
+
+        /// The element at `i0` to `i6`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int, i5: int, i6: int]: T => self[i0][i1, i2, i3, i4, i5, i6]
+    si
+
+    /// A read-only seven-dimensional view of the elements of `cells` from
+    /// `offset`, with the last index varying fastest. Nothing is copied, so a
+    /// later change to `cells` shows through the view.
+    class MATRIX_7_VIEW[T]: Matrix7[T] is
+        /// Renders the parts, in order, as text, as interpolation does.
+        @IF.dotnet()
+        to_string() -> string => $(self)
+
+        /// Renders the parts, in order, as text, as interpolation does.
+        @IF.source_core()
+        to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
+
+        _cells: List[T]
+        _offset: int
+        _extents: ARRAY[int]
+
+        /// A view of `cells` from `offset`. Throws if any extent is negative.
+        ///
+        /// - cells: the elements, with the last index varying fastest
+        /// - offset: where the first element is in `cells`
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of dimension 5
+        /// - e6: the extent of the last dimension
+        init(cells: List[T], offset: int, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) is
+            _extents = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5, e6])
+            _cells = cells
+            _offset = offset
+        si
+
+        /// The extent of each dimension, outermost first.
+        lengths: (int, int, int, int, int, int, int) => (_extents[0], _extents[1], _extents[2], _extents[3], _extents[4], _extents[5], _extents[6])
+
+        /// The extent of the first dimension.
+        count: int => _extents[0]
+
+        /// Every element, with the last index varying fastest.
+        elements: Iterable[T] => LIST_SLICE[T](_cells, _offset, _MATRIX_N.size(_extents))
+
+        /// Part `i0` along the first dimension, as a view of the elements
+        /// it holds. Throws if `i0` is out of range.
+        [i0: int]: Matrix6[T] pure => MATRIX_6_VIEW[T](_cells, _MATRIX_N.part_offset(_offset, _extents, i0), _extents[1], _extents[2], _extents[3], _extents[4], _extents[5], _extents[6])
+
+        /// The element at `i0` to `i6`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int, i5: int, i6: int]: T => _cells[_offset + _MATRIX_N.position(_extents, i0, i1, i2, i3, i4, i5, i6)]
+
+        /// Iterates the parts along the first dimension, in order.
+        iterator: Iterator[Matrix6[T]] is
+            let parts = LIST[Matrix6[T]]()
+
+            for part in 0.._extents[0] do
+                parts.add(self[part])
+            od
+
+            return parts.iterator
+        si
+
+        /// Whether `other` has the same extents and equal elements in the same
+        /// places.
+        =~(other: Matrix7[T]) -> bool pure => _MATRIX_N.equal(_extents, elements, other.extents, other.elements)
+
+        /// A hash of the extents and the elements, alike for arrays that are
+        /// equal.
+        get_hash_code() -> int => _MATRIX_N.hash(_extents, elements)
+    si
+
+    /// A read-only seven-dimensional array, which an array literal builds
+    /// where a `T[,,,,,,]` is expected.
+    class ARRAY_7[T]: MATRIX_7_VIEW[T] is
+        _array: ARRAY[T]
+        _shape: ARRAY[int]
+
+        /// An array copied from `parts`, which must all have the same shape.
+        /// Throws if they don't.
+        ///
+        /// - parts: the parts along the first dimension, in order
+        init(parts: T[][][][][][][]) is
+            let (cells, extents) = _MATRIX_N.flatten_7(parts)
+            let array = cells.to_array()
+
+            super.init(array, 0, extents[0], extents[1], extents[2], extents[3], extents[4], extents[5], extents[6])
+
+            _array = array
+            _shape = _MATRIX_N.extents(extents)
+        si
+
+        /// An array with the extents given, taken from the first elements of
+        /// `source`, with the last index varying fastest; any further elements
+        /// are left unread, so `source` can be unbounded. Throws if `source`
+        /// has fewer.
+        ///
+        /// - source: the elements, with the last index varying fastest
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of dimension 5
+        /// - e6: the extent of the last dimension
+        init(source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) is
+            let array = _MATRIX_N.array_of(source, [e0, e1, e2, e3, e4, e5, e6])
+
+            super.init(array, 0, e0, e1, e2, e3, e4, e5, e6)
+
+            _array = array
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5, e6])
+        si
+
+        /// An array with the extents given, where the element at
+        /// `i0` to `i6` is `cell(i0, i1, i2, i3, i4, i5, i6)`, called once for
+        /// each, with the last index varying fastest. Throws if any extent is
+        /// negative.
+        ///
+        /// - cell: the element for its indices
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of dimension 5
+        /// - e6: the extent of the last dimension
+        init(cell: (int, int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) is
+            let array = _MATRIX_EXTENTS.take(_MATRIX_N.cells(cell, e0, e1, e2, e3, e4, e5, e6), [e0, e1, e2, e3, e4, e5, e6]).to_array()
+
+            super.init(array, 0, e0, e1, e2, e3, e4, e5, e6)
+
+            _array = array
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5, e6])
+        si
+
+        /// The element at `i0` to `i6`. Throws if any is out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int, i5: int, i6: int]: T => _array[_MATRIX_N.position(_shape, i0, i1, i2, i3, i4, i5, i6)]
+    si
+
+    /// A mutable seven-dimensional array:
+    /// `m[i0, i1, i2, i3, i4, i5, i6] = v` sets one element. Build one with
+    /// `MATRIX(...)`.
+    class MATRIX_7[T]: MATRIX_7_VIEW[T] is
+        // The elements, held where they can be written in place, as
+        // MATRIX_2 holds them.
+        @IF.dotnet()
+        _store: LIST[T]
+
+        @IF.not.dotnet()
+        _store: ARRAY[T]
+        _shape: ARRAY[int]
+
+        /// A matrix copied from `parts`, which must all have the same shape.
+        /// Throws if they don't.
+        ///
+        /// - parts: the parts along the first dimension, in order
+        init(parts: T[][][][][][][]) is
+            let (cells, extents) = _MATRIX_N.flatten_7(parts)
+            let store = _MATRIX_EXTENTS.store_of(cells)
+
+            super.init(store, 0, extents[0], extents[1], extents[2], extents[3], extents[4], extents[5], extents[6])
+
+            _store = store
+            _shape = _MATRIX_N.extents(extents)
+        si
+
+        /// A matrix with the extents given, taken from the first elements of
+        /// `source`, with the last index varying fastest; any further elements
+        /// are left unread, so `source` can be unbounded. Throws if `source`
+        /// has fewer: `repeat(0) |> MATRIX(2, 3, 4, 5, 6, 7, 8)`.
+        ///
+        /// - source: the elements, with the last index varying fastest
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of dimension 5
+        /// - e6: the extent of the last dimension
+        init(source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(source, [e0, e1, e2, e3, e4, e5, e6]))
+
+            super.init(store, 0, e0, e1, e2, e3, e4, e5, e6)
+
+            _store = store
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5, e6])
+        si
+
+        /// A matrix with the extents given, where the element at
+        /// `i0` to `i6` starts as `cell(i0, i1, i2, i3, i4, i5, i6)`, called
+        /// once for each, with the last index varying fastest. Throws if any
+        /// extent is negative.
+        ///
+        /// - cell: the element for its indices
+        /// - e0: the extent of the first dimension
+        /// - e1: the extent of dimension 1
+        /// - e2: the extent of dimension 2
+        /// - e3: the extent of dimension 3
+        /// - e4: the extent of dimension 4
+        /// - e5: the extent of dimension 5
+        /// - e6: the extent of the last dimension
+        init(cell: (int, int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(_MATRIX_N.cells(cell, e0, e1, e2, e3, e4, e5, e6), [e0, e1, e2, e3, e4, e5, e6]))
+
+            super.init(store, 0, e0, e1, e2, e3, e4, e5, e6)
+
+            _store = store
+            _shape = _MATRIX_N.extents([e0, e1, e2, e3, e4, e5, e6])
+        si
+
+        /// The element at `i0` to `i6`, which can be assigned. Throws if any is
+        /// out of range.
+        [i0: int, i1: int, i2: int, i3: int, i4: int, i5: int, i6: int]: T => _store[_MATRIX_N.position(_shape, i0, i1, i2, i3, i4, i5, i6)], = value is _set(_MATRIX_N.position(_shape, i0, i1, i2, i3, i4, i5, i6), value); si
+
+        @IF.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            _store[index] = value
+        si
+
+        @IF.not.dotnet()
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.AGGRESSIVE_INLINING)
+        _set(index: int, value: T) is
+            Ghul._array_set(_store, index, value)
+        si
+    si
+
+    // Checks and arithmetic shared by the arrays of four to seven
+    // dimensions, which keep their extents in an array.
+    class _MATRIX_N is
+        init() is si
+
+        // A copy of `extents`, checked: throws if any is negative.
+        extents(extents: int[]) -> ARRAY[int] static is
+            _MATRIX_EXTENTS.check(extents)
+
+            return LIST[int](extents).to_array()
+        si
+
+        // The number of elements `extents` holds.
+        size(extents: ARRAY[int]) -> int static pure is
+            let result mut = 1
+
+            for extent in extents do
+                result = result * extent
+            od
+
+            return result
+        si
+
+        // Where part `index` along the first dimension starts, for an array
+        // with `extents` starting at `offset`. Throws if `index` is out of
+        // range.
+        part_offset(offset: int, extents: ARRAY[int], index: int) -> int static pure is
+            if uint(index) >= uint(extents[0]) then
+                throw _out_of_range(index, 0, extents)
+            fi
+
+            let stride mut = 1
+
+            for dimension in 1..extents.count do
+                stride = stride * extents[dimension]
+            od
+
+            return offset + index * stride
+        si
+
+        // Throws for the first of `indices` out of range. Called only where
+        // one is, so it always throws.
+        throw_out_of_range(indices: int[], extents: ARRAY[int]) static is
+            let dimension mut = 0
+
+            while dimension < indices.count - 1 /\ uint(indices[dimension]) < uint(extents[dimension]) do
+                dimension = dimension + 1
+            od
+
+            throw _out_of_range(indices[dimension], dimension, extents)
+        si
+
+        _out_of_range(index: int, dimension: int, extents: ARRAY[int]) -> Ghul.ArgumentOutOfRangeException static =>
+            Ghul.ArgumentOutOfRangeException("index", "{index} is not an index of dimension {dimension} of a {extents |> join(" by ")} matrix")
+
+        // Whether two arrays have the same extents and equal elements in the
+        // same places.
+        equal[T](extents: ARRAY[int], elements: T{}, other_extents: int[], other_elements: T{}) -> bool static pure is
+            if other_extents.count != extents.count then
+                return false
+            fi
+
+            for dimension in 0..extents.count do
+                if other_extents[dimension] != extents[dimension] then
+                    return false
+                fi
+            od
+
+            let others = other_elements.iterator
+
+            for element in elements do
+                if !others.move_next() \/ !(element =~ others.current) then
+                    return false
+                fi
+            od
+
+            return true
+        si
+
+        // A hash of the extents and the elements, alike for arrays that are
+        // equal.
+        hash[T](extents: ARRAY[int], elements: T{}) -> int static is
+            let result mut = 0
+
+            for extent in extents do
+                result = result * 31 + extent
+            od
+
+            for element in elements do
+                result = result * 31 + (if (cast object?(element))? then element.get_hash_code() else 0 fi)
+            od
+
+            return result
+        si
+
+        // The storage for a read-only array of `extents` taken from `source`:
+        // a copy of `source` where it is an array of exactly that many
+        // elements, or else its first elements.
+        array_of[T](source: T{}, extents: int[]) -> ARRAY[T] static is
+            let valid = extents |> all(extent => extent >= 0)
+            let count = if valid then extents |> reduce(1, (product, extent) => product * extent) else 0 fi
+
+            return _MATRIX_EXTENTS.flat_storage(source, count, valid) ?? _MATRIX_EXTENTS.take(source, extents).to_array()
+        si
+
+        // The elements of `parts` with their extents, where each part is
+        // flattened by `flatten_part` into an array of `inner_rank`
+        // dimensions; throws where a part's shape differs from the first.
+        flatten[T, P](parts: P{}, inner_rank: int, flatten_part: P -> (cells: LIST[T], extents: int[])) -> (cells: LIST[T], extents: int[]) static is
+            let cells = LIST[T]()
+            let count mut = 0
+            let shape: int[] mut = repeat(0, inner_rank) |> LIST()
+
+            for part in parts do
+                let (flat, extents) = flatten_part(part)
+
+                if count == 0 then
+                    shape = extents
+                else
+                    for dimension in 0..inner_rank do
+                        if extents[dimension] != shape[dimension] then
+                            throw Ghul.ArgumentException("part {count} is {extents |> join(" by ")} where the parts before it are {shape |> join(" by ")}: a matrix's parts must be the same shape")
+                        fi
+                    od
+                fi
+
+                cells.add_range(flat)
+
+                count = count + 1
+            od
+
+            let extents = LIST[int]([count])
+
+            extents.add_range(shape)
+
+            return (cells = cells, extents = extents)
+        si
+
+        position(extents: ARRAY[int], i0: int, i1: int, i2: int, i3: int) -> int static is
+            if uint(i0) >= uint(extents[0]) \/ uint(i1) >= uint(extents[1]) \/ uint(i2) >= uint(extents[2]) \/ uint(i3) >= uint(extents[3]) then
+                throw_out_of_range([i0, i1, i2, i3], extents)
+            fi
+
+            return ((i0 * extents[1] + i1) * extents[2] + i2) * extents[3] + i3
+        si
+
+        cells[T](cell: (int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int) -> T{} static is
+            _MATRIX_EXTENTS.check([e0, e1, e2, e3])
+
+            return _cell_elements(cell, e0, e1, e2, e3)
+        si
+
+        _cell_elements[T](cell: (int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int) -> T{} static is
+            for i0 in 0..e0 do
+                for i1 in 0..e1 do
+                    for i2 in 0..e2 do
+                        for i3 in 0..e3 do
+                            yield cell(i0, i1, i2, i3)
+                        od
+                    od
+                od
+            od
+        si
+
+        position(extents: ARRAY[int], i0: int, i1: int, i2: int, i3: int, i4: int) -> int static is
+            if uint(i0) >= uint(extents[0]) \/ uint(i1) >= uint(extents[1]) \/ uint(i2) >= uint(extents[2]) \/ uint(i3) >= uint(extents[3]) \/ uint(i4) >= uint(extents[4]) then
+                throw_out_of_range([i0, i1, i2, i3, i4], extents)
+            fi
+
+            return (((i0 * extents[1] + i1) * extents[2] + i2) * extents[3] + i3) * extents[4] + i4
+        si
+
+        cells[T](cell: (int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int) -> T{} static is
+            _MATRIX_EXTENTS.check([e0, e1, e2, e3, e4])
+
+            return _cell_elements(cell, e0, e1, e2, e3, e4)
+        si
+
+        _cell_elements[T](cell: (int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int) -> T{} static is
+            for i0 in 0..e0 do
+                for i1 in 0..e1 do
+                    for i2 in 0..e2 do
+                        for i3 in 0..e3 do
+                            for i4 in 0..e4 do
+                                yield cell(i0, i1, i2, i3, i4)
+                            od
+                        od
+                    od
+                od
+            od
+        si
+
+        position(extents: ARRAY[int], i0: int, i1: int, i2: int, i3: int, i4: int, i5: int) -> int static is
+            if uint(i0) >= uint(extents[0]) \/ uint(i1) >= uint(extents[1]) \/ uint(i2) >= uint(extents[2]) \/ uint(i3) >= uint(extents[3]) \/ uint(i4) >= uint(extents[4]) \/ uint(i5) >= uint(extents[5]) then
+                throw_out_of_range([i0, i1, i2, i3, i4, i5], extents)
+            fi
+
+            return ((((i0 * extents[1] + i1) * extents[2] + i2) * extents[3] + i3) * extents[4] + i4) * extents[5] + i5
+        si
+
+        cells[T](cell: (int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) -> T{} static is
+            _MATRIX_EXTENTS.check([e0, e1, e2, e3, e4, e5])
+
+            return _cell_elements(cell, e0, e1, e2, e3, e4, e5)
+        si
+
+        _cell_elements[T](cell: (int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) -> T{} static is
+            for i0 in 0..e0 do
+                for i1 in 0..e1 do
+                    for i2 in 0..e2 do
+                        for i3 in 0..e3 do
+                            for i4 in 0..e4 do
+                                for i5 in 0..e5 do
+                                    yield cell(i0, i1, i2, i3, i4, i5)
+                                od
+                            od
+                        od
+                    od
+                od
+            od
+        si
+
+        position(extents: ARRAY[int], i0: int, i1: int, i2: int, i3: int, i4: int, i5: int, i6: int) -> int static is
+            if uint(i0) >= uint(extents[0]) \/ uint(i1) >= uint(extents[1]) \/ uint(i2) >= uint(extents[2]) \/ uint(i3) >= uint(extents[3]) \/ uint(i4) >= uint(extents[4]) \/ uint(i5) >= uint(extents[5]) \/ uint(i6) >= uint(extents[6]) then
+                throw_out_of_range([i0, i1, i2, i3, i4, i5, i6], extents)
+            fi
+
+            return (((((i0 * extents[1] + i1) * extents[2] + i2) * extents[3] + i3) * extents[4] + i4) * extents[5] + i5) * extents[6] + i6
+        si
+
+        cells[T](cell: (int, int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) -> T{} static is
+            _MATRIX_EXTENTS.check([e0, e1, e2, e3, e4, e5, e6])
+
+            return _cell_elements(cell, e0, e1, e2, e3, e4, e5, e6)
+        si
+
+        _cell_elements[T](cell: (int, int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) -> T{} static is
+            for i0 in 0..e0 do
+                for i1 in 0..e1 do
+                    for i2 in 0..e2 do
+                        for i3 in 0..e3 do
+                            for i4 in 0..e4 do
+                                for i5 in 0..e5 do
+                                    for i6 in 0..e6 do
+                                        yield cell(i0, i1, i2, i3, i4, i5, i6)
+                                    od
+                                od
+                            od
+                        od
+                    od
+                od
+            od
+        si
+
+        // The elements of `planes` with their extents; throws where a plane's
+        // shape differs.
+        flatten_3[T](planes: T[][][]) -> (cells: LIST[T], extents: int[]) static is
+            let (cells, depth, height, width) = _MATRIX_EXTENTS.flatten_planes(planes)
+
+            return (cells = cells, extents = [depth, height, width])
+        si
+
+        flatten_4[T](parts: T[][][][]) -> (cells: LIST[T], extents: int[]) static =>
+            flatten(parts, 3, part => flatten_3(part))
+
+        flatten_5[T](parts: T[][][][][]) -> (cells: LIST[T], extents: int[]) static =>
+            flatten(parts, 4, part => flatten_4(part))
+
+        flatten_6[T](parts: T[][][][][][]) -> (cells: LIST[T], extents: int[]) static =>
+            flatten(parts, 5, part => flatten_5(part))
+
+        flatten_7[T](parts: T[][][][][][][]) -> (cells: LIST[T], extents: int[]) static =>
+            flatten(parts, 6, part => flatten_6(part))
+    si
+si
+
+namespace Collections is
+    use Ghul.Pipes
+
+    // The builders for arrays of four to seven dimensions, as for two and
+    // three: from a source of the elements and the extents, or from a
+    // function of the indices. A nested list builds one through its type:
+    // `ARRAY_4(parts)`, or an array literal where a `T[,,,]` is expected.
+
+    /// A mutable four-dimensional matrix with the extents given, taken from
+    /// the first elements of `source`, with the last index varying fastest;
+    /// any further are left unread, so `source` can be unbounded. Throws if
+    /// `source` has fewer: `repeat(0) |> MATRIX(2, 3, 4, 5)`.
+    ///
+    /// - source: the elements, with the last index varying fastest
+    /// - e0: the extent of the first dimension
+    /// - e1: the extent of dimension 1
+    /// - e2: the extent of dimension 2
+    /// - e3: the extent of the last dimension
+    @suppress("non-snake-case-name")
+    MATRIX[T](source: T{}, e0: int, e1: int, e2: int, e3: int) -> MATRIX_4[T] => MATRIX_4[T](source, e0, e1, e2, e3)
+
+    /// A mutable four-dimensional matrix with the extents given, where the
+    /// element at `i0` to `i3` starts as `cell(i0, i1, i2, i3)`,
+    /// called once for each, with the last index varying fastest.
+    ///
+    /// - cell: the element for its indices
+    /// - e0: the extent of the first dimension
+    /// - e1: the extent of dimension 1
+    /// - e2: the extent of dimension 2
+    /// - e3: the extent of the last dimension
+    @suppress("non-snake-case-name")
+    MATRIX[T](cell: (int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int) -> MATRIX_4[T] => MATRIX_4[T](cell, e0, e1, e2, e3)
+
+    /// A mutable five-dimensional matrix with the extents given, taken from
+    /// the first elements of `source`, with the last index varying fastest;
+    /// any further are left unread, so `source` can be unbounded. Throws if
+    /// `source` has fewer: `repeat(0) |> MATRIX(2, 3, 4, 5, 6)`.
+    ///
+    /// - source: the elements, with the last index varying fastest
+    /// - e0: the extent of the first dimension
+    /// - e1: the extent of dimension 1
+    /// - e2: the extent of dimension 2
+    /// - e3: the extent of dimension 3
+    /// - e4: the extent of the last dimension
+    @suppress("non-snake-case-name")
+    MATRIX[T](source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int) -> MATRIX_5[T] => MATRIX_5[T](source, e0, e1, e2, e3, e4)
+
+    /// A mutable five-dimensional matrix with the extents given, where the
+    /// element at `i0` to `i4` starts as `cell(i0, i1, i2, i3, i4)`,
+    /// called once for each, with the last index varying fastest.
+    ///
+    /// - cell: the element for its indices
+    /// - e0: the extent of the first dimension
+    /// - e1: the extent of dimension 1
+    /// - e2: the extent of dimension 2
+    /// - e3: the extent of dimension 3
+    /// - e4: the extent of the last dimension
+    @suppress("non-snake-case-name")
+    MATRIX[T](cell: (int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int) -> MATRIX_5[T] => MATRIX_5[T](cell, e0, e1, e2, e3, e4)
+
+    /// A mutable six-dimensional matrix with the extents given, taken from
+    /// the first elements of `source`, with the last index varying fastest;
+    /// any further are left unread, so `source` can be unbounded. Throws if
+    /// `source` has fewer: `repeat(0) |> MATRIX(2, 3, 4, 5, 6, 7)`.
+    ///
+    /// - source: the elements, with the last index varying fastest
+    /// - e0: the extent of the first dimension
+    /// - e1: the extent of dimension 1
+    /// - e2: the extent of dimension 2
+    /// - e3: the extent of dimension 3
+    /// - e4: the extent of dimension 4
+    /// - e5: the extent of the last dimension
+    @suppress("non-snake-case-name")
+    MATRIX[T](source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) -> MATRIX_6[T] => MATRIX_6[T](source, e0, e1, e2, e3, e4, e5)
+
+    /// A mutable six-dimensional matrix with the extents given, where the
+    /// element at `i0` to `i5` starts as `cell(i0, i1, i2, i3, i4, i5)`,
+    /// called once for each, with the last index varying fastest.
+    ///
+    /// - cell: the element for its indices
+    /// - e0: the extent of the first dimension
+    /// - e1: the extent of dimension 1
+    /// - e2: the extent of dimension 2
+    /// - e3: the extent of dimension 3
+    /// - e4: the extent of dimension 4
+    /// - e5: the extent of the last dimension
+    @suppress("non-snake-case-name")
+    MATRIX[T](cell: (int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int) -> MATRIX_6[T] => MATRIX_6[T](cell, e0, e1, e2, e3, e4, e5)
+
+    /// A mutable seven-dimensional matrix with the extents given, taken from
+    /// the first elements of `source`, with the last index varying fastest;
+    /// any further are left unread, so `source` can be unbounded. Throws if
+    /// `source` has fewer: `repeat(0) |> MATRIX(2, 3, 4, 5, 6, 7, 8)`.
+    ///
+    /// - source: the elements, with the last index varying fastest
+    /// - e0: the extent of the first dimension
+    /// - e1: the extent of dimension 1
+    /// - e2: the extent of dimension 2
+    /// - e3: the extent of dimension 3
+    /// - e4: the extent of dimension 4
+    /// - e5: the extent of dimension 5
+    /// - e6: the extent of the last dimension
+    @suppress("non-snake-case-name")
+    MATRIX[T](source: T{}, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) -> MATRIX_7[T] => MATRIX_7[T](source, e0, e1, e2, e3, e4, e5, e6)
+
+    /// A mutable seven-dimensional matrix with the extents given, where the
+    /// element at `i0` to `i6` starts as `cell(i0, i1, i2, i3, i4, i5, i6)`,
+    /// called once for each, with the last index varying fastest.
+    ///
+    /// - cell: the element for its indices
+    /// - e0: the extent of the first dimension
+    /// - e1: the extent of dimension 1
+    /// - e2: the extent of dimension 2
+    /// - e3: the extent of dimension 3
+    /// - e4: the extent of dimension 4
+    /// - e5: the extent of dimension 5
+    /// - e6: the extent of the last dimension
+    @suppress("non-snake-case-name")
+    MATRIX[T](cell: (int, int, int, int, int, int, int) -> T, e0: int, e1: int, e2: int, e3: int, e4: int, e5: int, e6: int) -> MATRIX_7[T] => MATRIX_7[T](cell, e0, e1, e2, e3, e4, e5, e6)
+
+si

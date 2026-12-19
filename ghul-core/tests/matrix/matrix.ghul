@@ -105,3 +105,37 @@ let nine = MATRIX([[1, 2, 3], [4, 5, 6], [7, 8, 9]])
 let minor = nine.minor(1, 0)
 nine[2, 2] = 0
 write_line("{minor} {minor.lengths} {minor[1, 0]} {minor.minor(0, 1)} {refuses(() is nine.minor(3, 0); si)}")
+
+// a three-dimensional matrix can be built from a function of its indices,
+// and every rank says how many dimensions it has and what their extents are
+let cube3 = ((p, r, c) => p * 100 + r * 10 + c) |> MATRIX(2, 3, 4)
+write_line("{cube3[1, 2, 3]} {cube3.rank} {cube3.extents |> join(" ")} {square.rank} {square.extents |> join(" ")}")
+
+// four to seven dimensions: built from a source or a function of the
+// indices, read and written as m[i, j, k, l], with m[i] a view one rank
+// lower
+let hyper = from(0) |> MATRIX(2, 3, 4, 5)
+let slab = hyper[1]
+hyper[1, 2, 3, 4] = -1
+write_line("{hyper.rank} {hyper.extents |> join(" ")} {hyper.lengths} {hyper[1, 1, 1, 2]} {slab[2, 3, 4]} {slab.rank} {hyper[0][0][0]}")
+
+let parts = ARRAY_4([[[[1, 2]], [[3, 4]]], [[[5, 6]], [[7, 8]]]])
+let summed = ((a, b, c, d) => a + b + c + d) |> ARRAY_4(2, 2, 2, 2)
+write_line("{parts} {parts[1, 1, 0, 1]} {summed[1, 1, 1, 1]} {parts =~ (from(1) |> ARRAY_4(2, 2, 1, 2))} {parts =~ summed}")
+
+let seven = from(0) |> MATRIX(2, 2, 2, 2, 2, 2, 2)
+seven[0, 1, 0, 1, 0, 1, 0] = -5
+let five = ((a, b, c, d, e) => a * 10 + e) |> MATRIX(2, 2, 2, 2, 2)
+write_line("{seven[1, 1, 1, 1, 1, 1, 1]} {seven[0][1][0][1][0][1][0]} {seven[1][1][1][1]} {five[1, 0, 0, 0, 1]} {(from(0) |> ARRAY_6(1, 1, 1, 1, 2, 2)).elements |> join(" ")}")
+
+message_of(read: () -> int) -> string is
+    try
+        read()
+        return "read"
+    catch e: Ghul.ArgumentOutOfRangeException
+        return e.message
+    yrt
+si
+
+write_line(message_of(() => hyper[0, 3, 0, 0]))
+write_line("{refuses(() is let _ = hyper[2]; si)} {refuses(() is ARRAY_4([[[[1, 2]]], [[[3]]]]); si)} {refuses(() is repeat(0) |> MATRIX(1, 1, -1, 1); si)}")
