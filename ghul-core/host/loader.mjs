@@ -252,6 +252,9 @@ export async function run(options = {}) {
 
         stdin_pending: () => (flush_stdout(), pump.pending()),
         stdin_wait: (ms) => (flush_stdout(), pump.wait(ms)),
+        // Switches standard input between keys (true) and lines (false),
+        // answering whether it is a terminal whose mode was switched.
+        stdin_raw: (on) => (flush_stdout(), pump.raw(on !== 0)),
 
         // What the program waits on stays visible while it waits.
         inbox_wait: (ms) => (flush_stdout(), inbox.inbox_wait(ms)),
@@ -626,6 +629,11 @@ function input_reader(source) {
             return ended && at < text.length;
         },
 
+        // Whether any text is buffered.
+        has_text() {
+            return at < text.length;
+        },
+
         // Pulls one more piece of input into the buffer, answering whether
         // there was one.
         fill() {
@@ -708,6 +716,13 @@ function stdin_pump(reader, source, report) {
     let input_ended = false;
     let heart = 0;
     let heart_at = 0;
+
+    // Whether the program is reading keys: each character is then input
+    // that is waiting, where otherwise only a whole line is.
+    let raw = false;
+    let worker = null;
+
+    const has_input = (from) => raw ? from.has_text() : from.has_line();
 
     // Whether the worker is still beating. A worker that has died, or is
     // wedged, would otherwise leave a waiting loop here waiting for ever,
@@ -882,7 +897,7 @@ function stdin_pump(reader, source, report) {
                 const fs = await import("node:fs");
                 const net = await import("node:net");
                 const tty = await import("node:tty");
-                const { workerData } = await import("node:worker_threads");
+                const { workerData, parentPort } = await import("node:worker_threads");
 
                 const ring = workerData.ring;
                 const view = new Int32Array(ring);
@@ -958,10 +973,27 @@ function stdin_pump(reader, source, report) {
                 // ReadLine ends one, and one at the end of a read may be
                 // the first half of a carriage return and line feed, so
                 // the byte after it decides.
+                //
+                // While the program is reading keys, what is read is passed
+                // on as it arrives, lines or not.
                 const lines = [];
                 let queued = 0;
                 let parts = [];
                 let held = null;
+                let raw = false;
+
+                // Passes on what was kept back to make up a line.
+                function release() {
+                    if (held !== null) {
+                        emit(held);
+                        held = null;
+                    }
+
+                    if (parts.length > 0) {
+                        emit(Buffer.concat(parts));
+                        parts = [];
+                    }
+                }
 
                 function emit(buffer) {
                     lines.push(buffer);
@@ -969,6 +1001,18 @@ function stdin_pump(reader, source, report) {
                 }
 
                 function consume(chunk) {
+                    if (raw) {
+                        // A terminal reading keys sends Control and C as a
+                        // character rather than a signal, and the program
+                        // still has to stop.
+                        if (stream.isTTY && chunk.includes(3)) {
+                            process.kill(process.pid, "SIGINT");
+                        }
+
+                        emit(Buffer.from(chunk));
+                        return;
+                    }
+
                     const length = chunk.length;
                     let from = 0;
                     let i = 0;
@@ -1016,16 +1060,7 @@ function stdin_pump(reader, source, report) {
                 }
 
                 function finish() {
-                    if (held !== null) {
-                        emit(held);
-                        held = null;
-                    }
-
-                    if (parts.length > 0) {
-                        emit(Buffer.concat(parts));
-                        parts = [];
-                    }
-
+                    release();
                     lines.push(null);
                 }
 
@@ -1115,6 +1150,22 @@ function stdin_pump(reader, source, report) {
 
                 process.on("uncaughtException", (error) => stop(error.message));
 
+                function read_keys(on) {
+                    raw = on;
+
+                    if (stream?.isTTY) {
+                        stream.setRawMode(on);
+                    }
+
+                    if (on && !stopped) {
+                        release();
+                        flush();
+                    }
+                }
+
+                parentPort.on("message", read_keys);
+                parentPort.unref();
+
                 try {
                     // The stream a descriptor needs: a terminal, a pipe or
                     // socket, or a file, as Node's own standard input
@@ -1151,7 +1202,7 @@ function stdin_pump(reader, source, report) {
             })();
         `;
 
-        const worker = new node_worker_threads.Worker(worker_source, {
+        worker = new node_worker_threads.Worker(worker_source, {
             eval: true,
             workerData: { ring },
         });
@@ -1175,17 +1226,17 @@ function stdin_pump(reader, source, report) {
             start();
 
             if (reading === null) {
-                return reader.has_line();
+                return has_input(reader);
             }
 
-            return reading.has_line() || Atomics.load(view, COUNT) > 0;
+            return has_input(reading) || Atomics.load(view, COUNT) > 0;
         },
 
         wait(ms) {
             start();
 
             if (reading === null) {
-                while (!reader.has_line()) {
+                while (!has_input(reader)) {
                     if (!reader.fill()) {
                         return true;
                     }
@@ -1194,7 +1245,7 @@ function stdin_pump(reader, source, report) {
                 return true;
             }
 
-            if (reading.has_line()) {
+            if (has_input(reading)) {
                 return true;
             }
 
@@ -1216,6 +1267,16 @@ function stdin_pump(reader, source, report) {
                 Atomics.wait(view, WAKE, Atomics.load(view, WAKE), slice);
                 alive();
             }
+        },
+
+        // Switches between reading keys and reading lines, answering
+        // whether standard input is a terminal.
+        raw(on) {
+            start();
+            raw = on;
+            worker?.postMessage(on);
+
+            return threaded && node_tty.isatty(0);
         },
 
         // The reader the program reads from: the plain one until the pump

@@ -1,0 +1,58 @@
+first: 'x'
+'a'
+'A'
+'!'
+'é'
+' '
+TAB
+ENTER
+ENTER
+ENTER
+BACKSPACE
+BACKSPACE
+control 'a'
+control 'z'
+control ' '
+control '\'
+alt 'q'
+alt ENTER
+control alt 'a'
+UP
+DOWN
+RIGHT
+LEFT
+HOME
+END
+UP
+HOME
+F1
+F2
+F3
+F4
+HOME
+INSERT
+DELETE
+END
+PAGE_UP
+PAGE_DOWN
+HOME
+END
+F1
+F5
+F1
+F5
+F6
+F10
+F11
+F12
+shift UP
+control RIGHT
+alt LEFT
+control alt shift DOWN
+control DELETE
+shift F1
+shift TAB
+'z'
+ESCAPE
+ESCAPE
+ended: true false false false

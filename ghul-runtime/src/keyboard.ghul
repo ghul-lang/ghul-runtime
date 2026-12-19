@@ -1,0 +1,299 @@
+namespace IO is
+    /// Which key a `Key` is.
+    enum KeyCode is
+        /// A key that types a character: `Key.character` holds it.
+        CHARACTER,
+        ENTER,
+        ESCAPE,
+        BACKSPACE,
+        TAB,
+        INSERT,
+        DELETE,
+        UP,
+        DOWN,
+        LEFT,
+        RIGHT,
+        HOME,
+        END,
+        PAGE_UP,
+        PAGE_DOWN,
+        F1,
+        F2,
+        F3,
+        F4,
+        F5,
+        F6,
+        F7,
+        F8,
+        F9,
+        F10,
+        F11,
+        F12
+    si
+
+    /// A key read from the keyboard.
+    ///
+    /// - code: which key it is
+    /// - character: the character typed, where `code` is
+    ///   `KeyCode.CHARACTER`, and `'\u0000'` for any other key
+    /// - shift: whether Shift was held with a key that types no character.
+    ///   A typed character already shows it, as `'A'` or `'!'`
+    /// - control: whether Control was held. `character` is then the key's
+    ///   own character: Control and C is `'c'` with `control` true
+    /// - alt: whether Alt was held
+    struct Key(code: KeyCode public, character: char public, shift: bool public, control: bool public, alt: bool public)
+
+    /// The keyboard, read a key at a time: without waiting for Enter, and
+    /// without showing what is typed.
+    ///
+    /// Where standard input is not a terminal, the keys are read from the
+    /// text it holds, including the escape sequences a terminal sends for
+    /// keys such as the arrows.
+    ///
+    /// Reading a key puts the terminal in a mode where it neither shows nor
+    /// edits what is typed, until the program ends. A program that reads
+    /// keys reads all its later input as keys: a line read from `IO.Std`
+    /// afterwards can miss input that has already been taken.
+    class Keyboard is
+        _opened: _KeyReader? static
+
+        _reader: _KeyReader static is
+            if let opened = _opened then
+                return opened
+            fi
+
+            let reader = _open_keyboard()
+            _opened = reader
+
+            return reader
+        si
+
+        init() is si
+
+        /// Waits for a key and reads it. Null at the end of the input, which
+        /// a terminal doesn't reach.
+        read() -> Key? static => _reader.read(-1)
+
+        /// Reads a key if one is pressed within `wait_ms`, and null if none
+        /// is. Null at the end of the input as well, where `available` is
+        /// true.
+        ///
+        /// - wait_ms: how long to wait, in milliseconds. Zero or less
+        ///   doesn't wait
+        read(wait_ms: int) -> Key? static => _reader.read(if wait_ms > 0 then wait_ms else 0 fi)
+
+        /// Whether `read` would return without waiting: a key has been
+        /// pressed, or the input has ended.
+        available: bool static => _reader.available
+    si
+
+    // Where Keyboard gets its keys. A negative wait lasts until there is a
+    // key or the input ends, and zero doesn't wait.
+    trait _KeyReader is
+        read(wait_ms: int) -> Key?
+        available: bool
+    si
+
+    // The characters keys are decoded from, waited for as a _KeyReader's
+    // keys are. `take` gives the next character, END at the end of the
+    // input, every time it is asked there, or NONE if the wait ran out.
+    trait _KeyCharacters is
+        take(wait_ms: int) -> int
+        available: bool
+    si
+
+    // Decodes the characters a terminal sends into keys.
+    class _KEY_DECODER(_characters: _KeyCharacters): _KeyReader is
+        END: int static => -1
+        NONE: int static => -2
+
+        // How long the rest of an escape sequence has to arrive before an
+        // escape character is the Escape key itself.
+        _SEQUENCE_WAIT_MS: int static => 50
+
+        // A character taken to see what followed another, and not used.
+        _held: int
+
+        init(..) is
+            _held = NONE
+        si
+
+        available: bool => _held != NONE \/ _characters.available
+
+        read(wait_ms: int) -> Key? is
+            do
+                let c = _take(wait_ms)
+
+                if c < 0 then
+                    return null
+                fi
+
+                // A sequence for something other than a known key is passed
+                // over.
+                if let key = _decode(c) then
+                    return key
+                fi
+            od
+        si
+
+        _take(wait_ms: int) -> int is
+            if _held != NONE then
+                let result = _held
+                _held = NONE
+
+                return result
+            fi
+
+            return _characters.take(wait_ms)
+        si
+
+        _decode(c: int) -> Key? is
+            if c != 27 then
+                return _plain(c, false)
+            fi
+
+            let next = _take(_SEQUENCE_WAIT_MS)
+
+            if next < 0 then
+                return _key(KeyCode.ESCAPE, 0)
+            elif next == 27 then
+                _held = next
+
+                return _key(KeyCode.ESCAPE, 0)
+            elif next == int('[') then
+                return _control_sequence()
+            elif next == int('O') then
+                let final = _take(_SEQUENCE_WAIT_MS)
+
+                if final < 0 then
+                    return _plain(next, true)
+                fi
+
+                return _lettered(final, 0)
+            fi
+
+            return _plain(next, true)
+        si
+
+        // A key sent as one character, with Alt held if an escape
+        // character came before it.
+        _plain(c: int, alt: bool) -> Key is
+            if c == 13 then
+                // A carriage return and line feed are one Enter.
+                let next = _take(0)
+
+                if next >= 0 /\ next != 10 then
+                    _held = next
+                fi
+
+                return Key(KeyCode.ENTER, '\u0000', false, false, alt)
+            elif c == 10 then
+                return Key(KeyCode.ENTER, '\u0000', false, false, alt)
+            elif c == 9 then
+                return Key(KeyCode.TAB, '\u0000', false, false, alt)
+            elif c == 8 \/ c == 127 then
+                return Key(KeyCode.BACKSPACE, '\u0000', false, false, alt)
+            elif c == 0 then
+                return Key(KeyCode.CHARACTER, ' ', false, true, alt)
+            elif c <= 26 then
+                return Key(KeyCode.CHARACTER, char(c + 96), false, true, alt)
+            elif c < 32 then
+                return Key(KeyCode.CHARACTER, char(c + 64), false, true, alt)
+            fi
+
+            return Key(KeyCode.CHARACTER, char(c), false, false, alt)
+        si
+
+        // The rest of a sequence that began with an escape character and
+        // `[`: numbers separated by `;`, then the character that ends it.
+        // The second number holds the modifiers.
+        _control_sequence() -> Key? is
+            let first mut = 0
+            let number mut = 0
+            let modifiers mut = 0
+            let position mut = 0
+
+            do
+                let c = _take(_SEQUENCE_WAIT_MS)
+
+                if c < 0 then
+                    return if position == 0 /\ number == 0 then _plain(int('['), true) else null fi
+                elif c >= int('0') /\ c <= int('9') then
+                    // No key's number has more than two digits.
+                    if number < 1000 then
+                        number = number * 10 + c - int('0')
+                    fi
+                elif c == int('[') /\ position == 0 /\ number == 0 then
+                    // The Linux console's F1 to F5: `[` and a letter.
+                    let letter = _take(_SEQUENCE_WAIT_MS)
+
+                    return
+                        if letter >= int('A') /\ letter <= int('E') then
+                            _function_key(letter - int('A') + 1, 0)
+                        else
+                            null
+                        fi
+                elif c >= 64 /\ c <= 126 then
+                    if position == 0 then
+                        first = number
+                    elif position == 1 then
+                        modifiers = number
+                    fi
+
+                    let held = if modifiers > 0 then modifiers - 1 else 0 fi
+
+                    return if c == int('~') then _numbered(first, held) else _lettered(c, held) fi
+                elif c == int(';') then
+                    if position == 0 then
+                        first = number
+                    elif position == 1 then
+                        modifiers = number
+                    fi
+
+                    position = position + 1
+                    number = 0
+                fi
+            od
+        si
+
+        // A key whose sequence ends in a letter.
+        _lettered(letter: int, modifiers: int) -> Key? =>
+            case char(letter)
+            when 'A' then _key(KeyCode.UP, modifiers)
+            when 'B' then _key(KeyCode.DOWN, modifiers)
+            when 'C' then _key(KeyCode.RIGHT, modifiers)
+            when 'D' then _key(KeyCode.LEFT, modifiers)
+            when 'H' then _key(KeyCode.HOME, modifiers)
+            when 'F' then _key(KeyCode.END, modifiers)
+            when 'P' then _key(KeyCode.F1, modifiers)
+            when 'Q' then _key(KeyCode.F2, modifiers)
+            when 'R' then _key(KeyCode.F3, modifiers)
+            when 'S' then _key(KeyCode.F4, modifiers)
+            when 'M' then _key(KeyCode.ENTER, modifiers)
+            when 'Z' then _key(KeyCode.TAB, modifiers | 1)
+            else null
+            esac
+
+        // A key whose sequence is a number and `~`.
+        _numbered(number: int, modifiers: int) -> Key? =>
+            case number
+            when 1, 7 then _key(KeyCode.HOME, modifiers)
+            when 2 then _key(KeyCode.INSERT, modifiers)
+            when 3 then _key(KeyCode.DELETE, modifiers)
+            when 4, 8 then _key(KeyCode.END, modifiers)
+            when 5 then _key(KeyCode.PAGE_UP, modifiers)
+            when 6 then _key(KeyCode.PAGE_DOWN, modifiers)
+            when 11, 12, 13, 14, 15 then _function_key(number - 10, modifiers)
+            when 17, 18, 19, 20, 21 then _function_key(number - 11, modifiers)
+            when 23, 24 then _function_key(number - 12, modifiers)
+            else null
+            esac
+
+        _function_key(number: int, modifiers: int) -> Key =>
+            _key(cast KeyCode(cast int(KeyCode.F1) + number - 1), modifiers)
+
+        // `modifiers` is a sum of 1 for Shift, 2 for Alt and 4 for Control.
+        _key(code: KeyCode, modifiers: int) -> Key =>
+            Key(code, '\u0000', (modifiers & 1) != 0, (modifiers & 4) != 0, (modifiers & 2) != 0)
+    si
+si

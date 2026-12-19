@@ -1,0 +1,175 @@
+@@IF.dotnet()
+namespace IO is
+    use System.ConsoleKey
+    use System.Threading.Monitor
+
+    _open_keyboard() -> _KeyReader =>
+        if Std.is_input_redirected then
+            _KEY_DECODER(_REDIRECTED_KEY_CHARACTERS())
+        else
+            _CONSOLE_KEY_READER()
+        fi
+
+    // Keys from the console, which decodes them itself.
+    class _CONSOLE_KEY_READER: _KeyReader is
+        // How long to sleep between looking for a key: the console has no
+        // wait with a timeout.
+        _POLL_MS: int static => 10
+
+        init() is si
+
+        available: bool => Std.key_available
+
+        read(wait_ms: int) -> Key? is
+            if wait_ms >= 0 then
+                let deadline = System.Environment.tick_count64 + long(wait_ms)
+
+                while !Std.key_available do
+                    let left = deadline - System.Environment.tick_count64
+
+                    if left <= 0L then
+                        return null
+                    fi
+
+                    System.Threading.Thread.sleep(if left < long(_POLL_MS) then int(left) else _POLL_MS fi)
+                od
+            fi
+
+            return key_of(Std.read_key(true))
+        si
+
+        // The Key for one the console read.
+        key_of(info: System.ConsoleKeyInfo) -> Key static is
+            let held = cast int(info.modifiers)
+            let alt = (held & 1) != 0
+            let shift = (held & 2) != 0
+            let control = (held & 4) != 0
+
+            if let code = _code_of(info.key) then
+                return Key(code, '\u0000', shift, control, alt)
+            fi
+
+            let c = int(info.key_char)
+            let key = cast int(info.key)
+
+            // Control and a letter gives a control character, or none.
+            if c < 32 /\ key >= int('A') /\ key <= int('Z') then
+                return Key(KeyCode.CHARACTER, char(key + 32), false, control, alt)
+            elif c == 0 then
+                return Key(KeyCode.CHARACTER, ' ', false, true, alt)
+            elif c < 32 then
+                return Key(KeyCode.CHARACTER, char(c + 64), false, true, alt)
+            fi
+
+            return Key(KeyCode.CHARACTER, info.key_char, false, control, alt)
+        si
+
+        _code_of(key: ConsoleKey) -> KeyCode? static is
+            let number = cast int(key)
+            let f1 = cast int(ConsoleKey.F1)
+
+            if number >= f1 /\ number < f1 + 12 then
+                return cast KeyCode(cast int(KeyCode.F1) + number - f1)
+            fi
+
+            return
+                case key
+                when ConsoleKey.ENTER then KeyCode.ENTER
+                when ConsoleKey.ESCAPE then KeyCode.ESCAPE
+                when ConsoleKey.BACKSPACE then KeyCode.BACKSPACE
+                when ConsoleKey.TAB then KeyCode.TAB
+                when ConsoleKey.INSERT then KeyCode.INSERT
+                when ConsoleKey.DELETE then KeyCode.DELETE
+                when ConsoleKey.UP_ARROW then KeyCode.UP
+                when ConsoleKey.DOWN_ARROW then KeyCode.DOWN
+                when ConsoleKey.LEFT_ARROW then KeyCode.LEFT
+                when ConsoleKey.RIGHT_ARROW then KeyCode.RIGHT
+                when ConsoleKey.HOME then KeyCode.HOME
+                when ConsoleKey.END then KeyCode.END
+                when ConsoleKey.PAGE_UP then KeyCode.PAGE_UP
+                when ConsoleKey.PAGE_DOWN then KeyCode.PAGE_DOWN
+                else null
+                esac
+        si
+    si
+
+    // Redirected standard input a character at a time. A read of it can't
+    // be given a timeout, so a thread of its own reads it ahead.
+    class _REDIRECTED_KEY_CHARACTERS: _KeyCharacters is
+        _waiting: Collections.QUEUE[int]
+        _ended: bool
+
+        init() is
+            _waiting = Collections.QUEUE[int]()
+
+            let reader = System.Threading.Thread(System.Threading.ThreadStart(_read_ahead))
+
+            reader.is_background = true
+            reader.start()
+        si
+
+        available: bool is
+            Monitor.enter(_waiting)
+
+            try
+                return _ended \/ _waiting.count > 0
+            finally
+                Monitor.exit(_waiting)
+            yrt
+        si
+
+        take(wait_ms: int) -> int is
+            let deadline = System.Environment.tick_count64 + long(wait_ms)
+
+            Monitor.enter(_waiting)
+
+            try
+                while _waiting.count == 0 do
+                    if _ended then
+                        return _KEY_DECODER.END
+                    fi
+
+                    if wait_ms < 0 then
+                        Monitor.wait(_waiting)
+                    else
+                        let left = deadline - System.Environment.tick_count64
+
+                        if left <= 0L then
+                            return _KEY_DECODER.NONE
+                        fi
+
+                        Monitor.wait(_waiting, int(left))
+                    fi
+                od
+
+                return _waiting.dequeue()
+            finally
+                Monitor.exit(_waiting)
+            yrt
+        si
+
+        _read_ahead() is
+            do
+                let c = Std.`in.read()
+
+                Monitor.enter(_waiting)
+
+                try
+                    if c < 0 then
+                        _ended = true
+                    else
+                        _waiting.enqueue(c)
+                    fi
+
+                    Monitor.pulse_all(_waiting)
+                finally
+                    Monitor.exit(_waiting)
+                yrt
+
+                if c < 0 then
+                    return
+                fi
+            od
+        si
+    si
+si

@@ -147,6 +147,27 @@ elif let failed: Ghul.Result.ERROR = result then
 fi
 ```
 
+### Keyboard - `IO.Keyboard`
+
+`IO.Keyboard` reads the keyboard a key at a time, without waiting for Enter and without showing what is typed. `Keyboard.read()` waits for a key, `Keyboard.read(wait_ms)` gives up after a time, and `Keyboard.available` is whether a read would return at once. Each gives an `IO.Key`: a `KeyCode`, the character typed, and whether Shift, Control and Alt were held. If standard input isn't a terminal, the keys come from the text it holds, so you can test a program that reads keys by piping them in:
+
+```ghul
+use default
+use IO.Keyboard
+use IO.KeyCode
+
+while let key = Keyboard.read() do
+    case key.code
+    when KeyCode.UP then write_line("up")
+    when KeyCode.DOWN then write_line("down")
+    when KeyCode.ESCAPE then break
+    else write_line("{key.character}")
+    esac
+od
+```
+
+The terminal goes back to normal when the program ends.
+
 ### POSIX descriptors - `IO.Posix`
 
 `IO.Posix.Descriptor` reads and writes a POSIX descriptor through `IO.Receiver` and `IO.Sender` without blocking the thread: a pipe, a FIFO, a terminal or a socket. `Posix.open(path, access)` opens a path, usually a FIFO made with `Posix.make_fifo`; `Posix.adopt(number)` takes a number the caller opened and closes it on dispose; `Posix.borrow(number)` and `standard_input`, `standard_output` and `standard_error` leave it open. The flags of a descriptor this program didn't open are never changed: on llvm, a pipe, FIFO or terminal is reopened through `/proc/self/fd` to get a non-blocking description of its own, and a socket is read and written with `MSG_DONTWAIT`. A regular file is accepted, and each operation on it completes on the calling thread. It runs on llvm and on .NET under Linux and macOS, where each operation waits on a thread-pool thread; Windows and wasm answer `IO.Error.UNSUPPORTED`. A write to a pipe whose reader has gone answers `IO.Error.BROKEN`, because from the first descriptor on this program ignores `SIGPIPE`.

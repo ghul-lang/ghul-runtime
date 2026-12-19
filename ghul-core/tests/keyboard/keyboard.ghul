@@ -1,0 +1,31 @@
+// Keys decoded from redirected standard input: typed characters, Control
+// and Alt, and the escape sequences terminals send. The input is supplied
+// whole, so nothing here waits for long.
+
+use default
+use IO.Keyboard
+use IO.Key
+use IO.KeyCode
+
+describe(key: Key) -> string is
+    let parts = LIST[string]()
+
+    if key.control then parts.add("control") fi
+    if key.alt then parts.add("alt") fi
+    if key.shift then parts.add("shift") fi
+
+    parts.add(if key.code == KeyCode.CHARACTER then "'{key.character}'" else "{key.code}" fi)
+
+    return parts |> join(" ")
+si
+
+// A read with a timeout gives a key as soon as there is one.
+if let first = Keyboard.read(10000) then
+    write_line("first: {describe(first)}")
+fi
+
+while let key = Keyboard.read() do
+    write_line(describe(key))
+od
+
+write_line("ended: {Keyboard.available} {Keyboard.read()?} {Keyboard.read(0)?} {Keyboard.read(10)?}")
