@@ -283,12 +283,18 @@ export async function run(options = {}) {
         process_read: (handle, stream, max) => inbox.start("process_read", [handle, stream, max]),
         process_release: (handle) => inbox.post("process_release", [handle]),
 
+        // Starts an operation that completes when the signal next arrives,
+        // answering its id, or -1 where the program cannot be told of one.
+        signal_next: (name) => inbox.signal_next(String(name)),
+        process_id: () => (is_node ? process.pid : 0),
+
         heap_bytes: (force) => heap_bytes(force),
 
         // The engine collects on its own schedule: there is nothing to tune.
         gc_collect_when_idle: () => true,
         gc_set_free_space_divisor: (divisor) => {},
         working_set_bytes: () => working_set_bytes(),
+        processor_microseconds: () => processor_microseconds(),
 
         argument_count: () => args.length,
         argument: (index) => args[index],
@@ -423,6 +429,17 @@ export async function run(options = {}) {
         return 1;
     }
 
+    // Node reports a signal from its event loop, which runs only while the
+    // program is suspended, so a program that asks for signals is suspended
+    // while it waits. Every other program blocks, which takes nothing from
+    // the engine that older versions of it do not have.
+    const suspends = inbox.signals_arrive && WebAssembly.Module.imports(module)
+        .some((i) => i.module === "ghul:host" && i.name === "signal_next");
+
+    if (suspends) {
+        host.inbox_wait = new WebAssembly.Suspending((ms) => (flush_stdout(), inbox.inbox_wait_suspended(ms)));
+    }
+
     instance = await WebAssembly.instantiate(module, imports);
 
     const unhandled = (error) => {
@@ -453,7 +470,11 @@ export async function run(options = {}) {
     let code;
 
     try {
-        instance.exports._start();
+        if (suspends) {
+            await WebAssembly.promising(instance.exports._start)();
+        } else {
+            instance.exports._start();
+        }
 
         code = instance.exports._exit_code();
     } catch (error) {
@@ -1304,6 +1325,18 @@ function working_set_bytes() {
     return is_node ? process.memoryUsage.rss() : 0;
 }
 
+// The processor time the process has used, user and system together, as Node
+// counts it. Answers 0 where there is no process to ask.
+function processor_microseconds() {
+    if (!is_node) {
+        return 0;
+    }
+
+    const { user, system } = process.cpuUsage();
+
+    return user + system;
+}
+
 function heap_bytes(force) {
     if (!is_node) {
         return 0;
@@ -1785,6 +1818,11 @@ function node_inbox() {
     const HEART_TIMEOUT_MS = 5000;
     const SLICE_MS = 100;
 
+    // Whether the program can be told of a signal: only Node's main thread
+    // is, and only while the engine can suspend the program.
+    const SIGNALS_ARRIVE = node_worker_threads.isMainThread && typeof WebAssembly.Suspending === "function";
+
+    const CANCELLED = 2;
     const LOST = 3;
     const LOST_TEXT = "the host's helper stopped answering";
 
@@ -1796,6 +1834,14 @@ function node_inbox() {
     const outstanding = new Set();
     let lost = false;
     const lost_completions = [];
+
+    // The signals the program has asked for, each with how many have
+    // arrived that no operation has taken and the operations waiting for
+    // the next. A signal completes its operation on this thread rather than
+    // through the ring.
+    const signals = new Map();
+    const signal_completions = [];
+    let wake_for_signal = () => {};
 
     let heart = 0;
     let heart_at = 0;
@@ -2356,7 +2402,7 @@ function node_inbox() {
         }
     };
 
-    const waiting = () => lost_completions.length + (view === null ? 0 : Atomics.load(view, COUNT));
+    const waiting = () => lost_completions.length + signal_completions.length + (view === null ? 0 : Atomics.load(view, COUNT));
 
     // Copies `length` bytes out of the ring from `at`, joining the two
     // pieces where they cross the end.
@@ -2375,12 +2421,18 @@ function node_inbox() {
         return out;
     };
 
-    // Starts operation `op` with `args` and answers its id. Once the
-    // helper is lost, an operation started fails as lost at once.
-    const start = (op, args) => {
+    const take_id = () => {
         const id = next_id;
 
         next_id = next_id >= 0x7fffffff ? 1 : next_id + 1;
+
+        return id;
+    };
+
+    // Starts operation `op` with `args` and answers its id. Once the
+    // helper is lost, an operation started fails as lost at once.
+    const start = (op, args) => {
+        const id = take_id();
 
         if (lost) {
             lost_completions.push(id);
@@ -2432,6 +2484,103 @@ function node_inbox() {
         }
     };
 
+    // As inbox_wait, for a program suspended while it waits: the event loop
+    // runs meanwhile, which is when Node reports a signal. The timer also
+    // keeps the process open, as nothing else here does.
+    const inbox_wait_suspended = async (milliseconds) => {
+        const deadline = milliseconds < 0 ? Infinity : Date.now() + milliseconds;
+
+        for (;;) {
+            const seen = view === null ? 0 : Atomics.load(view, WAKE);
+
+            if (waiting() > 0) {
+                return waiting();
+            }
+
+            const left = deadline - Date.now();
+
+            if (left <= 0) {
+                return 0;
+            }
+
+            await new Promise((resolve) => {
+                const timer = setTimeout(resolve, Math.min(left, SLICE_MS));
+
+                const wake = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+
+                wake_for_signal = wake;
+
+                if (view !== null) {
+                    const woken = Atomics.waitAsync(view, WAKE, seen, SLICE_MS);
+
+                    if (woken.async) {
+                        woken.value.then(wake);
+                    } else {
+                        wake();
+                    }
+                }
+            });
+
+            if (view !== null) {
+                check_heart();
+            }
+        }
+    };
+
+    const signal_next = (name) => {
+        if (!SIGNALS_ARRIVE) {
+            return -1;
+        }
+
+        let signal = signals.get(name);
+
+        if (signal === undefined) {
+            signal = { kept: 0, operations: [] };
+            signals.set(name, signal);
+
+            process.on(name, () => {
+                if (signal.operations.length > 0) {
+                    signal_completions.push({ id: signal.operations.shift(), status: 0 });
+                } else {
+                    signal.kept++;
+                }
+
+                wake_for_signal();
+            });
+        }
+
+        const id = take_id();
+
+        if (signal.kept > 0) {
+            signal.kept--;
+            signal_completions.push({ id, status: 0 });
+        } else {
+            signal.operations.push(id);
+        }
+
+        return id;
+    };
+
+    // Abandons operation `id` where it waits for a signal, answering whether
+    // it did.
+    const cancel_signal = (id) => {
+        for (const signal of signals.values()) {
+            const index = signal.operations.indexOf(id);
+
+            if (index >= 0) {
+                signal.operations.splice(index, 1);
+                signal_completions.push({ id, status: CANCELLED });
+
+                return true;
+            }
+        }
+
+        return false;
+    };
+
     // Takes the next completion, answering its id, or -1 where none is
     // waiting; its status and bytes stay readable until the next take.
     const inbox_take = () => {
@@ -2440,6 +2589,15 @@ function node_inbox() {
             taken_bytes = LOST_TEXT;
 
             return lost_completions.shift();
+        }
+
+        if (signal_completions.length > 0) {
+            const { id, status } = signal_completions.shift();
+
+            taken_status = status;
+            taken_bytes = "";
+
+            return id;
         }
 
         while (view !== null && Atomics.load(view, COUNT) > 0) {
@@ -2480,12 +2638,15 @@ function node_inbox() {
         start,
         post,
         inbox_wait,
+        inbox_wait_suspended,
+        signals_arrive: SIGNALS_ARRIVE,
+        signal_next,
         inbox_take,
         inbox_status: () => taken_status,
         inbox_bytes: () => taken_bytes,
 
         inbox_cancel(id) {
-            if (worker !== null && outstanding.has(id)) {
+            if (!cancel_signal(id) && worker !== null && outstanding.has(id)) {
                 worker.postMessage({ cancel: id });
             }
         },
@@ -2497,6 +2658,8 @@ function node_inbox() {
 // The host inbox where operations cannot run: a page or a Worker has no
 // helper yet, so every operation is refused, and a wait is a sleep.
 const no_inbox = {
+    signals_arrive: false,
+    signal_next: () => -1,
     start: () => -1,
     post: () => {},
     inbox_wait: (milliseconds) => {

@@ -3,6 +3,7 @@ same environment: true
 arguments: 0
 path is absent or a file: true
 memory is not negative: true
+processor time advanced while working: true
 the monotonic clock advanced at least 20: true
 processors: 1
 exiting

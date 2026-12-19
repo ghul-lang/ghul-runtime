@@ -1,0 +1,8 @@
+has an id: true
+waiting: true
+first: TERMINATE
+second: TERMINATE
+third: TERMINATE
+hung up: HANG_UP
+not interrupted: true
+interrupted: INTERRUPT

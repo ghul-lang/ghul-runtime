@@ -47,6 +47,18 @@ namespace Tests is
         si
 
         @Test()
+        processor_time_advances_while_the_process_works() is
+            let before = Process.processor_time()
+            let target = before + Time.TimeSpan.from_milliseconds(20.0)
+            let deadline = Time.monotonic_ms() + 10_000L
+
+            while Process.processor_time() < target /\ Time.monotonic_ms() < deadline do
+            od
+
+            is_true(Process.processor_time() >= target)
+        si
+
+        @Test()
         monotonic_ms_moves_forward_in_milliseconds() is
             let before = Time.monotonic_ms()
 

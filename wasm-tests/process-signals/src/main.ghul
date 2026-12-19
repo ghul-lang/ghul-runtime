@@ -1,0 +1,36 @@
+// Signals the program sends itself with the kill command: one that arrives
+// while a call waits for it, those kept while none does, a wait given up, and
+// one signal not taken for another.
+use IO.Std.write_line
+use Process.Signal
+
+send(name: string) -> Concurrency.Future is
+    let sent = (await Process.run("kill", ["-{name}", "{Process.id()}"]))!
+
+    if sent.exit_code != 0 then
+        write_line("kill failed: {sent.error}")
+    fi
+si
+
+write_line("has an id: {Process.id() > 0}")
+
+let first = Process.next_signal(Signal.TERMINATE)
+write_line("waiting: {!first.is_completed}")
+await send("TERM")
+write_line("first: {(await first)!}")
+
+// Two kept, with time between them for each to arrive.
+await send("TERM")
+await Concurrency.sleep(50)
+await send("TERM")
+await Concurrency.sleep(50)
+write_line("second: {(await Process.next_signal(Signal.TERMINATE))!}")
+write_line("third: {(await Process.next_signal(Signal.TERMINATE))!}")
+
+let interrupted = Process.next_signal(Signal.INTERRUPT)
+let hung_up = Process.next_signal(Signal.HANG_UP)
+await send("HUP")
+write_line("hung up: {(await hung_up)!}")
+write_line("not interrupted: {!interrupted.is_completed}")
+await send("INT")
+write_line("interrupted: {(await interrupted)!}")
