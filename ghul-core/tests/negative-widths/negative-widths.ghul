@@ -1,0 +1,29 @@
+// Padding to a negative width and a builder with a negative capacity throw,
+// as on .NET; zero and widths shorter than the string do not.
+use IO.Std.write_line
+use Text.StringBuilder
+
+attempt(label: string, f: () -> string) is
+    try
+        write_line("{label}: [{f()}]")
+    catch e: Ghul.ArgumentOutOfRangeException
+        write_line("{label}: out of range")
+    yrt
+si
+
+entry() is
+    attempt("pad_left 5", () => "ab".pad_left(5))
+    attempt("pad_left 1", () => "ab".pad_left(1))
+    attempt("pad_left 0", () => "ab".pad_left(0))
+    attempt("pad_left -3", () => "ab".pad_left(-3))
+    attempt("pad_left -1 '.'", () => "ab".pad_left(-1, '.'))
+
+    attempt("pad_right 5", () => "ab".pad_right(5, '.'))
+    attempt("pad_right 0", () => "ab".pad_right(0))
+    attempt("pad_right -3", () => "ab".pad_right(-3))
+    attempt("pad_right -1 '.'", () => "ab".pad_right(-1, '.'))
+
+    attempt("capacity 0", () => StringBuilder(0).append("x").to_string())
+    attempt("capacity 100", () => StringBuilder(100).append("x").to_string())
+    attempt("capacity -3", () => StringBuilder(-3).append("x").to_string())
+si

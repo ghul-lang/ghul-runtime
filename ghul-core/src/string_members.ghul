@@ -294,24 +294,36 @@ namespace Ghul is
         /// - width: the length to pad to
         pad_left(width: int) -> string pure => pad_left(width, ' ')
 
-        /// The string, preceded by `padding` up to `width` code units.
+        /// The string, preceded by `padding` up to `width` code units. Throws
+        /// `ArgumentOutOfRangeException` if `width` is negative.
         ///
         /// - width: the length to pad to
         /// - padding: the code unit to pad with
-        pad_left(width: int, padding: char) -> string pure =>
-            _string_concat(_repeat(padding, width - length), self)
+        pad_left(width: int, padding: char) -> string pure is
+            if width < 0 then
+                throw ArgumentOutOfRangeException("width", "the width is negative")
+            fi
+
+            return _string_concat(_repeat(padding, width - length), self)
+        si
 
         /// The string, followed by spaces up to `width` code units.
         ///
         /// - width: the length to pad to
         pad_right(width: int) -> string pure => pad_right(width, ' ')
 
-        /// The string, followed by `padding` up to `width` code units.
+        /// The string, followed by `padding` up to `width` code units. Throws
+        /// `ArgumentOutOfRangeException` if `width` is negative.
         ///
         /// - width: the length to pad to
         /// - padding: the code unit to pad with
-        pad_right(width: int, padding: char) -> string pure =>
-            _string_concat(self, _repeat(padding, width - length))
+        pad_right(width: int, padding: char) -> string pure is
+            if width < 0 then
+                throw ArgumentOutOfRangeException("width", "the width is negative")
+            fi
+
+            return _string_concat(self, _repeat(padding, width - length))
+        si
 
         /// Negative when this string orders before `other` by code unit, zero
         /// when they are equal, positive otherwise.
