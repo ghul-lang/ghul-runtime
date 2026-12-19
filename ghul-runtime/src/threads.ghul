@@ -323,7 +323,7 @@ namespace Concurrency is
         @IF.dotnet()
         _start(stack_size: int) is
             _completion = Concurrency.Completer(System.Threading.Tasks.TaskCreationOptions.RUN_CONTINUATIONS_ASYNCHRONOUSLY)
-            _thread = System.Threading.Thread(System.Threading.ThreadStart(_execute), if stack_size > 0 then stack_size else DEFAULT_STACK_SIZE fi)
+            _thread = System.Threading.Thread(_execute, if stack_size > 0 then stack_size else DEFAULT_STACK_SIZE fi)
             _thread.is_background = true
             _thread.start()
         si

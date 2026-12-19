@@ -102,7 +102,7 @@ namespace IO is
         init() is
             _waiting = Collections.QUEUE[int]()
 
-            let reader = System.Threading.Thread(System.Threading.ThreadStart(_read_ahead))
+            let reader = System.Threading.Thread(_read_ahead)
 
             reader.is_background = true
             reader.start()
