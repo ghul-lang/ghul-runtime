@@ -1,0 +1,44 @@
+@@IF.source_core()
+namespace IO is
+    _open_keyboard() -> _KeyReader => _KEY_DECODER(_HOST_KEY_CHARACTERS())
+
+    // Standard input a character at a time, from a host told to read keys:
+    // it then counts each character as input that is waiting, where it
+    // otherwise counts whole lines.
+    class _HOST_KEY_CHARACTERS: _KeyCharacters is
+        _ended: bool
+
+        init() is
+            _read_keys(true)
+        si
+
+        available: bool => _ended \/ Std.has_pending_input()
+
+        take(wait_ms: int) -> int is
+            if _ended then
+                return _KEY_DECODER.END
+            fi
+
+            if wait_ms == 0 then
+                if !Std.has_pending_input() then
+                    return _KEY_DECODER.NONE
+                fi
+            elif wait_ms > 0 then
+                if !Std.wait_for_input(wait_ms) then
+                    return _KEY_DECODER.NONE
+                fi
+            fi
+
+            let c = Std.read()
+
+            _ended = c < 0
+
+            return c
+        si
+
+        // Switches standard input between keys and lines, answering whether
+        // it is a terminal.
+        @intrinsic("host.stdin_raw")
+        _read_keys(on: bool) -> bool static
+    si
+si
