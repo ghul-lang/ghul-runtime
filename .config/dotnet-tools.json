@@ -17,14 +17,14 @@
       "rollForward": false
     },
     "ghul.cli": {
-      "version": "10.14.0",
+      "version": "11.1.2",
       "commands": [
         "ghul"
       ],
       "rollForward": false
     },
     "ghul.compiler": {
-      "version": "96.4.11",
+      "version": "96.8.0",
       "commands": [
         "ghul-compiler"
       ],
