@@ -147,7 +147,7 @@ elif let failed: Ghul.Result.ERROR = result then
 fi
 ```
 
-`Process.next_signal(signal)` waits for a signal sent to the program: `INTERRUPT`, which Ctrl-C sends at a terminal, `TERMINATE` or `HANG_UP`. From the first call for a signal, that signal no longer ends the program. If one arrives while no call is waiting, the next call gives it straight away:
+`Process.next_signal(signal)` waits for a signal sent to the program: `INTERRUPT`, which Ctrl-C sends at a terminal, `TERMINATE` or `HANG_UP`. From the first call for a signal, that signal no longer ends the program. If one arrives while no call is waiting, the next call returns it straight away:
 
 ```ghul
 use default
@@ -166,7 +166,7 @@ await Process.next_signal(Signal.INTERRUPT)!
 write_line("stopping")
 ```
 
-On wasm, you need Node 24 or later to handle signals, and a signal arrives only while the program is waiting for something. In a browser, `next_signal` gives `IO.Error.UNSUPPORTED`. To send a signal to your own program, get its process number from `Process.id()`.
+On wasm, you need Node 24 or later to handle signals, and a signal arrives only while the program is waiting for something. In a browser, `next_signal` returns `IO.Error.UNSUPPORTED`. To send a signal to your own program, get its process number from `Process.id()`.
 
 `Process.processor_time()` is the processor time the program has used so far, over all its threads. Subtract two readings to time a piece of work without counting the time the program spent waiting.
 
