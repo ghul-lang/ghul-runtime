@@ -147,6 +147,29 @@ elif let failed: Ghul.Result.ERROR = result then
 fi
 ```
 
+`Process.next_signal(signal)` waits for a signal sent to the program: `INTERRUPT`, which Ctrl-C sends at a terminal, `TERMINATE` or `HANG_UP`. From the first call for a signal, that signal no longer ends the program. If one arrives while no call is waiting, the next call returns it straight away:
+
+```ghul
+use default
+use Process.Signal
+
+tick() -> Concurrency.Future is
+    do
+        write_line("working")
+        await Concurrency.sleep(1000)
+    od
+si
+
+Concurrency.detach(tick())
+
+await Process.next_signal(Signal.INTERRUPT)!
+write_line("stopping")
+```
+
+On wasm, you need Node 24 or later to handle signals, and a signal arrives only while the program is waiting for something. In a browser, `next_signal` returns `IO.Error.UNSUPPORTED`. To send a signal to your own program, get its process number from `Process.id()`.
+
+`Process.processor_time()` is the processor time the program has used so far, over all its threads. Subtract two readings to time a piece of work without counting the time the program spent waiting.
+
 ### Keyboard - `IO.Keyboard`
 
 `IO.Keyboard` reads the keyboard a key at a time, without waiting for Enter and without showing what is typed. `Keyboard.read()` waits for a key, `Keyboard.read(wait_ms)` gives up after a time, and `Keyboard.available` is whether a read would return at once. Each gives an `IO.Key`: a `KeyCode`, the character typed, and whether Shift, Control and Alt were held. If standard input isn't a terminal, the keys come from the text it holds, so you can test a program that reads keys by piping them in:

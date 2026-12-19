@@ -14,6 +14,14 @@ entry() is
     write_line("path is absent or a file: {if let path = Process.path() then IO.File.exists(path) else true fi}")
     write_line("memory is not negative: {Process.memory() >= 0L}")
 
+    let target = Process.processor_time() + Time.TimeSpan.from_milliseconds(20.0)
+    let deadline = Time.monotonic_ms() + 10_000L
+
+    while Process.processor_time() < target /\ Time.monotonic_ms() < deadline do
+    od
+
+    write_line("processor time advanced while working: {Process.processor_time() >= target}")
+
     let before = Time.monotonic_ms()
     run(sleep(20))
     write_line("the monotonic clock advanced at least 20: {Time.monotonic_ms() - before >= 20L}")

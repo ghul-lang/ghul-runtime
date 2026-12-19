@@ -1,0 +1,272 @@
+namespace Process is
+    use Concurrency.Future
+
+    use Error = IO.Error
+
+    /// A signal `next_signal` can wait for: a request from outside the
+    /// program, which ends it unless the program handles the signal.
+    enum Signal is
+        /// The user interrupted the program, as Ctrl-C does at a terminal.
+        INTERRUPT,
+
+        /// Something asked the program to end, as the `kill` command and a
+        /// service manager do.
+        TERMINATE,
+
+        /// The terminal the program was started from has closed.
+        HANG_UP
+    si
+
+    /// The next `signal` sent to the program: a future that completes with
+    /// it once it arrives, or with an `IO.Error` where the program cannot
+    /// handle the signal.
+    ///
+    /// The first call for a signal takes it over for the rest of the
+    /// program, so it no longer ends the program, whether or not a call is
+    /// waiting. A signal that arrives while none is waiting is kept for the
+    /// next call, and each one that arrives completes one call.
+    ///
+    /// A wasm program can handle signals under Node 24 or later, where one
+    /// arrives only while the program waits for something. In a browser the
+    /// answer is `IO.Error.UNSUPPORTED`.
+    ///
+    /// - signal: the signal to wait for
+    next_signal(signal: Signal) -> Future[Ghul.Result[Signal, Error]] => Ghul.Internal.SIGNALS.next(signal)
+
+    /// The number the system knows this process by, which other programs use
+    /// to send it a signal. It is 0 in a browser, which has no processes.
+    @IF.dotnet()
+    id() -> int => if System.OperatingSystem.is_browser() then 0 else System.Environment.process_id fi
+
+    /// The number the system knows this process by, which other programs use
+    /// to send it a signal. It is 0 in a browser, which has no processes.
+    @IF.source_core()
+    id() -> int => Ghul.Internal.SIGNALS.process_id()
+si
+
+namespace Ghul.Internal is
+    use Concurrency.Future
+    use Ghul.Result
+
+    use Error = IO.Error
+    use Signal = Process.Signal
+
+    // Each signal the program has taken over, with those that arrived while
+    // nothing waited for them and the calls waiting for one.
+    @IF.dotnet()
+    class SIGNALS is
+        _taken: Collections.MAP[Signal, SIGNALS] static
+
+        _signal: Signal
+        _kept: int
+        _waiting: Collections.QUEUE[WAIT[Result[Signal, Error]]]
+
+        // Held so that it isn't collected, which would give the signal back.
+        _registration: System.Runtime.InteropServices.PosixSignalRegistration?
+
+        init() static is
+            _taken = Collections.MAP[Signal, SIGNALS]()
+        si
+
+        init(signal: Signal) is
+            _signal = signal
+            _waiting = Collections.QUEUE[WAIT[Result[Signal, Error]]]()
+        si
+
+        next(signal: Signal) -> Future[Result[Signal, Error]] static =>
+            if let taken = _taken_over(signal) then
+                taken._next()
+            else
+                Future.from_result[Result[Signal, Error]](Result.ERROR[Signal, Error](Error.UNSUPPORTED("this system cannot handle signals")))
+            fi
+
+        _taken_over(signal: Signal) -> SIGNALS? static is
+            System.Threading.Monitor.enter(_taken)
+
+            try
+                if !_taken.contains_key(signal) then
+                    let made = SIGNALS(signal)
+
+                    made._take_over()
+                    _taken[signal] = made
+                fi
+
+                return _taken[signal]
+            catch e: System.PlatformNotSupportedException
+                return null
+            finally
+                System.Threading.Monitor.exit(_taken)
+            yrt
+        si
+
+        _take_over() is
+            let number =
+                case _signal
+                when Signal.INTERRUPT then System.Runtime.InteropServices.PosixSignal.SIGINT
+                when Signal.TERMINATE then System.Runtime.InteropServices.PosixSignal.SIGTERM
+                when Signal.HANG_UP then System.Runtime.InteropServices.PosixSignal.SIGHUP
+                esac
+
+            _registration =
+                System.Runtime.InteropServices.PosixSignalRegistration.create(
+                    number,
+                    (context: System.Runtime.InteropServices.PosixSignalContext) is
+                        context.cancel = true
+                        _arrived()
+                    si)
+        si
+
+        _next() -> Future[Result[Signal, Error]] is
+            System.Threading.Monitor.enter(self)
+
+            try
+                if _kept > 0 then
+                    _kept = _kept - 1
+
+                    return Future.from_result[Result[Signal, Error]](Result.OK[Signal, Error](_signal))
+                fi
+
+                // Abandoned, the call stays queued, and the signal passes it by.
+                let wait = WAIT[Result[Signal, Error]].start(() is si)
+
+                _waiting.enqueue(wait)
+
+                return wait.future
+            finally
+                System.Threading.Monitor.exit(self)
+            yrt
+        si
+
+        _arrived() is
+            System.Threading.Monitor.enter(self)
+
+            try
+                while _waiting.count > 0 do
+                    if _waiting.dequeue().complete(Result.OK[Signal, Error](_signal)) then
+                        return
+                    fi
+                od
+
+                _kept = _kept + 1
+            finally
+                System.Threading.Monitor.exit(self)
+            yrt
+        si
+    si
+
+    // Each signal the program has taken over, by the read end of the pipe
+    // libghul writes a byte to each time it arrives. The bytes nothing has
+    // read are the signals kept for later calls.
+    @IF.llvm()
+    class SIGNALS is
+        _lock: LOCK static
+        _pipes: Collections.MAP[int, DESCRIPTOR] static
+
+        init() static is
+            _lock = LOCK()
+            _pipes = Collections.MAP[int, DESCRIPTOR]()
+        si
+
+        next(signal: Signal) -> Future[Result[Signal, Error]] static is
+            let taken = _take_over(signal)
+
+            if !taken? then
+                return Result.ERROR[Signal, Error](Error.OTHER("the system would not let this program handle the signal"))
+            fi
+
+            let byte = Collections.LIST[ubyte]([0ub]).to_array()
+
+            do
+                let read = POSIX_IO.read(taken.fd, byte, 1w)
+
+                if (read ?? 0L) == 1L then
+                    return Result.OK[Signal, Error](signal)
+                fi
+
+                if
+                    let failed: Result.ERROR[long, int] = read /\
+                    failed.error != POSIX_IO.EAGAIN /\
+                    failed.error != POSIX_IO.EINTR
+                then
+                    return Result.ERROR[Signal, Error](Error.OTHER("waiting for a signal failed with error {failed.error}"))
+                fi
+
+                let code = await REACTOR.ready(taken, POSIX_IO.POLLIN)
+
+                if code != 0 then
+                    return Result.ERROR[Signal, Error](Error.OTHER("waiting for a signal failed with error {code}"))
+                fi
+            od
+        si
+
+        _take_over(signal: Signal) -> DESCRIPTOR? static is
+            let number =
+                case signal
+                when Signal.INTERRUPT then 2
+                when Signal.TERMINATE then 15
+                when Signal.HANG_UP then 1
+                esac
+
+            _lock.enter()
+
+            try
+                if _pipes.contains_key(number) then
+                    return _pipes[number]
+                fi
+
+                let ends = PIPE_ENDS()
+
+                if !POSIX_IO.pipe(ends ref, POSIX_IO.O_NONBLOCK | POSIX_IO.O_CLOEXEC)? then
+                    return null
+                fi
+
+                let taken = DESCRIPTOR(ends.read, true, ends.write)
+
+                if !_watch(number, ends.write) then
+                    taken.close()
+
+                    return null
+                fi
+
+                _pipes[number] = taken
+
+                return taken
+            finally
+                _lock.exit()
+            yrt
+        si
+
+        process_id() -> int static => POSIX_SPAWN.getpid()
+
+        @intrinsic("host.signal_watch")
+        _watch(number: int, descriptor: int) -> bool static
+    si
+
+    // Signals as the loader hands them over, one for each operation started.
+    @IF.wasm()
+    class SIGNALS is
+        next(signal: Signal) -> Future[Result[Signal, Error]] static is
+            let name =
+                case signal
+                when Signal.INTERRUPT then "SIGINT"
+                when Signal.TERMINATE then "SIGTERM"
+                when Signal.HANG_UP then "SIGHUP"
+                esac
+
+            let (status, _) = await HOST_OPERATION.wait(_next(name))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[Signal, Error](Error.UNSUPPORTED("a wasm program can handle signals only under Node 24 or later"))
+            fi
+
+            return Result.OK[Signal, Error](signal)
+        si
+
+        @intrinsic("host.process_id")
+        process_id() -> int static
+
+        // Starts the operation that completes when the signal next arrives.
+        @intrinsic("host.signal_next")
+        _next(name: string) -> int static
+    si
+si

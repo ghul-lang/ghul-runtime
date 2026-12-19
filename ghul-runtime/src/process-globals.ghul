@@ -69,6 +69,30 @@ namespace Process is
     /// collects nothing, and it is 0 where the host cannot say.
     @IF.source_core()
     memory() -> long => cast long(Ghul.Internal.HOST_MEASURES.working_set_bytes())
+
+    /// The processor time the process has used since it started, over all
+    /// its threads, in its own code and in the system's on its behalf. It
+    /// doesn't advance while the process waits, and advances faster than
+    /// the clock while several threads run at once. The difference between
+    /// two readings is the processor time spent between them. It is zero
+    /// where the host cannot say, as in a browser.
+    @IF.dotnet()
+    processor_time() -> Time.TimeSpan =>
+        if System.OperatingSystem.is_browser() then
+            Time.TimeSpan.zero
+        else
+            System.Environment.cpu_usage.total_time
+        fi
+
+    /// The processor time the process has used since it started, over all
+    /// its threads, in its own code and in the system's on its behalf. It
+    /// doesn't advance while the process waits, and advances faster than
+    /// the clock while several threads run at once. The difference between
+    /// two readings is the processor time spent between them. It is zero
+    /// where the host cannot say, as in a browser.
+    @IF.source_core()
+    processor_time() -> Time.TimeSpan =>
+        Time.TimeSpan.from_ticks(cast long(Ghul.Internal.HOST_MEASURES.processor_microseconds()) * 10L)
 si
 
 namespace Time is
@@ -119,5 +143,22 @@ namespace Ghul.Internal is
         // The process's resident memory, as the host measures it.
         @intrinsic("host.working_set_bytes")
         working_set_bytes() -> double static
+
+        // The processor time the process has used, as the host measures it.
+        @IF.wasm()
+        @intrinsic("host.processor_microseconds")
+        processor_microseconds() -> double static
+
+        // The processor time the process has used, or zero where the C
+        // library cannot say. A clock_t counts microseconds on musl and
+        // glibc alike.
+        @IF.llvm()
+        processor_microseconds() -> double static =>
+            let used = _clock() in
+            if used < 0L then 0.0 else double(used) fi
+
+        @IF.llvm()
+        @extern("libc", "clock")
+        _clock() -> long static
     si
 si
