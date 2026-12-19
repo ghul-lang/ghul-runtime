@@ -404,6 +404,10 @@ namespace Ghul is
             return
                 definition == typeof(Collections.MATRIX_2_VIEW[_]) \/
                 definition == typeof(Collections.MATRIX_3_VIEW[_]) \/
+                definition == typeof(Collections.MATRIX_4_VIEW[_]) \/
+                definition == typeof(Collections.MATRIX_5_VIEW[_]) \/
+                definition == typeof(Collections.MATRIX_6_VIEW[_]) \/
+                definition == typeof(Collections.MATRIX_7_VIEW[_]) \/
                 definition == typeof(Collections._MATRIX_TRANSPOSE[_]) \/
                 definition == typeof(Collections._MATRIX_COLUMNS[_]) \/
                 definition == typeof(Collections._MATRIX_COLUMN[_]) \/

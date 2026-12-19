@@ -13,6 +13,12 @@ namespace Collections is
         /// Every element, row by row.
         elements: Iterable[T]
 
+        /// The number of dimensions: 2.
+        rank: int => 2
+
+        /// The number of rows and the number of columns, as a list.
+        extents: int[] => (let (rows, columns) = lengths; [rows, columns])
+
         /// The element in `row` at `column`. Throws if either is out of range.
         [row: int, column: int]: T => self[row][column]
 
@@ -44,6 +50,12 @@ namespace Collections is
 
         /// Every element, plane by plane and row by row.
         elements: Iterable[T]
+
+        /// The number of dimensions: 3.
+        rank: int => 3
+
+        /// The number of planes, rows and columns, as a list.
+        extents: int[] => (let (planes, rows, columns) = lengths; [planes, rows, columns])
 
         /// The element in `plane` at `row` and `column`. Throws if any is out
         /// of range.
@@ -628,6 +640,7 @@ namespace Collections is
         to_string() -> string => Ghul.DISPLAY_STATE.elements_text(self)
 
         _cells: List[T]
+        _offset: int
         _planes: int
         _rows: int
         _columns: int
@@ -647,6 +660,23 @@ namespace Collections is
             _columns = columns
         si
 
+        /// A view of `cells` from `offset`. Throws if any extent is negative.
+        ///
+        /// - cells: the elements, plane by plane and row by row
+        /// - offset: where the first plane starts in `cells`
+        /// - planes: the number of planes
+        /// - rows: the number of rows in each plane
+        /// - columns: the number of elements in each row
+        init(cells: List[T], offset: int, planes: int, rows: int, columns: int) is
+            _MATRIX_EXTENTS.check([planes, rows, columns])
+
+            _cells = cells
+            _offset = offset
+            _planes = planes
+            _rows = rows
+            _columns = columns
+        si
+
         /// The number of planes, rows and columns.
         lengths: (planes: int, rows: int, columns: int) => (planes = _planes, rows = _rows, columns = _columns)
 
@@ -654,14 +684,14 @@ namespace Collections is
         count: int => _planes
 
         /// Every element, plane by plane and row by row.
-        elements: Iterable[T] => LIST_SLICE[T](_cells, 0, _planes * _rows * _columns)
+        elements: Iterable[T] => LIST_SLICE[T](_cells, _offset, _planes * _rows * _columns)
 
         /// Plane `plane`, as a view of the elements it holds. Throws if
         /// `plane` is out of range.
         [plane: int]: Matrix2[T] pure is
             _MATRIX_EXTENTS.check_index(plane, _planes, "plane")
 
-            return MATRIX_2_VIEW[T](_cells, plane * _rows * _columns, _rows, _columns)
+            return MATRIX_2_VIEW[T](_cells, _offset + plane * _rows * _columns, _rows, _columns)
         si
 
         /// The element in `plane` at `row` and `column`. Throws if any is out
@@ -676,7 +706,7 @@ namespace Collections is
                 _MATRIX_EXTENTS.throw_out_of_range(plane, row, column, _planes, _rows, _columns)
             fi
 
-            return (plane * _rows + row) * _columns + column
+            return _offset + (plane * _rows + row) * _columns + column
         si
 
         /// Iterates the planes in order.
@@ -781,6 +811,28 @@ namespace Collections is
             _array = array
         si
 
+        /// An array of `planes` planes of `rows` rows of `columns` elements,
+        /// where the element in plane `p` at row `r` and column `c` is
+        /// `cell(p, r, c)`, called once for each, plane by plane and row by
+        /// row: `((p, r, c) => p + r + c) |> ARRAY_3(2, 3, 4)`. Throws if any
+        /// extent is negative.
+        ///
+        /// - cell: the element for a plane, row and column
+        /// - planes: the number of planes
+        /// - rows: the number of rows in each plane
+        /// - columns: the number of elements in each row
+        init(cell: (int, int, int) -> T, planes: int, rows: int, columns: int) is
+            let array = _MATRIX_EXTENTS.take(_MATRIX_EXTENTS.cells(cell, planes, rows, columns), [planes, rows, columns]).to_array()
+
+            super.init(array, planes, rows, columns)
+
+            _depth = planes
+            _height = rows
+            _width = columns
+
+            _array = array
+        si
+
         /// Plane `plane`, as a view of the elements it holds. Throws if
         /// `plane` is out of range.
         [plane: int]: Matrix2[T] pure => _MATRIX_EXTENTS.plane_of(_array, plane, _depth, _height, _width)
@@ -852,6 +904,28 @@ namespace Collections is
         /// - columns: the number of elements in each row
         init(source: T{}, planes: int, rows: int, columns: int) is
             let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(source, [planes, rows, columns]))
+
+            super.init(store, planes, rows, columns)
+
+            _depth = planes
+            _height = rows
+            _width = columns
+
+            _store = store
+        si
+
+        /// A matrix of `planes` planes of `rows` rows of `columns` elements,
+        /// where the element in plane `p` at row `r` and column `c` starts as
+        /// `cell(p, r, c)`, called once for each, plane by plane and row by
+        /// row: `((p, r, c) => p * r * c) |> MATRIX(2, 3, 4)`. Throws if any
+        /// extent is negative.
+        ///
+        /// - cell: the element for a plane, row and column
+        /// - planes: the number of planes
+        /// - rows: the number of rows in each plane
+        /// - columns: the number of elements in each row
+        init(cell: (int, int, int) -> T, planes: int, rows: int, columns: int) is
+            let store = _MATRIX_EXTENTS.store_of(_MATRIX_EXTENTS.take(_MATRIX_EXTENTS.cells(cell, planes, rows, columns), [planes, rows, columns]))
 
             super.init(store, planes, rows, columns)
 
@@ -936,6 +1010,25 @@ namespace Collections is
             for r in 0..rows do
                 for c in 0..columns do
                     yield cell(r, c)
+                od
+            od
+        si
+
+        // The elements `cell` gives for `planes` planes of `rows` rows of
+        // `columns`, plane by plane and row by row. Throws if any extent is
+        // negative, before `cell` is called.
+        cells[T](cell: (int, int, int) -> T, planes: int, rows: int, columns: int) -> T{} static is
+            check([planes, rows, columns])
+
+            return _cell_elements(cell, planes, rows, columns)
+        si
+
+        _cell_elements[T](cell: (int, int, int) -> T, planes: int, rows: int, columns: int) -> T{} static is
+            for p in 0..planes do
+                for r in 0..rows do
+                    for c in 0..columns do
+                        yield cell(p, r, c)
+                    od
                 od
             od
         si
@@ -1226,4 +1319,17 @@ namespace Collections is
     @suppress("non-snake-case-name")
     MATRIX[T](source: T{}, planes: int, rows: int, columns: int) -> MATRIX_3[T] =>
         MATRIX_3[T](source, planes, rows, columns)
+
+    /// A mutable three-dimensional matrix of `planes` planes of `rows` rows of
+    /// `columns` elements, where the element in plane `p` at row `r` and
+    /// column `c` starts as `cell(p, r, c)`, called once for each, plane by
+    /// plane and row by row: `((p, r, c) => p + r + c) |> MATRIX(2, 3, 4)`.
+    ///
+    /// - cell: the element for a plane, row and column
+    /// - planes: the number of planes
+    /// - rows: the number of rows in each plane
+    /// - columns: the number of elements in each row
+    @suppress("non-snake-case-name")
+    MATRIX[T](cell: (int, int, int) -> T, planes: int, rows: int, columns: int) -> MATRIX_3[T] =>
+        MATRIX_3[T](cell, planes, rows, columns)
 si
