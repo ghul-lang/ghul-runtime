@@ -324,6 +324,16 @@ namespace Tests is
         si
 
         @Test()
+        Render_a_function_value_as_function() is
+            let increment = (x: int) => x + 1
+            let held: object = increment
+
+            are_equal("function", $(held))
+            are_equal("function", inspect(held))
+            are_equal("[function]", $([held]))
+        si
+
+        @Test()
         Render_a_tuple_as_its_parts() is
             are_equal("(1, one, c, true)", $((1, "one", 'c', true)))
             are_equal("(1, \"one\", 'c', true)", inspect((1, "one", 'c', true)))

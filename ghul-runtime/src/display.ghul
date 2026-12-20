@@ -183,6 +183,15 @@ namespace Ghul is
                 return
             fi
 
+            // A function value's type is a delegate the compiler chose, which
+            // says nothing about the function, so it renders as llvm and wasm
+            // render it.
+            if isa System.Delegate(value) then
+                append("function")
+
+                return
+            fi
+
             if _is_open(value) then
                 append(_cycle_marker)
 
