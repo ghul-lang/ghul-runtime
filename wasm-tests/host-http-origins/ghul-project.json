@@ -1,0 +1,7 @@
+{
+    "name": "host-http-origins",
+    "targets": ["wasm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}
