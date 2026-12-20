@@ -68,6 +68,9 @@ namespace Ghul.Internal is
         @extern("libc", "setsockopt", errno = -1)
         setsockopt(fd: int, level: int, name: int, value: int ref, length: uint) -> Result[int, int] static
 
+        @extern("libc", "gethostname", errno = -1)
+        gethostname(name: ARRAY[ubyte], length: uword) -> Result[int, int] static
+
         @extern("libc", "getaddrinfo")
         getaddrinfo(node: string, service: word, hints: ADDRINFO ref, result: ADDRINFO ptr ref) -> int static
 
@@ -76,6 +79,23 @@ namespace Ghul.Internal is
 
         @extern("libc", "gai_strerror", result = "copy")
         gai_strerror(code: int) -> string? static
+
+        // The computer's name. Linux allows 64 bytes, and POSIX 255.
+        host_name() -> Result[string, Error] static is
+            let bytes = LIST[ubyte](Ghul.Pipes.repeat(0ub, 256)).to_array()
+
+            if let failed: Result.ERROR[int, int] = gethostname(bytes, uword(bytes.count)) then
+                return Result.ERROR[string, Error](Error.OTHER(Ghul.Interop.error_text(failed.error)))
+            fi
+
+            let length mut = 0
+
+            while length < bytes.count /\ bytes[length] != 0ub do
+                length = length + 1
+            od
+
+            return Result.OK[string, Error](Text.Encoding.utf8.get_string(bytes, 0, length))
+        si
 
         // Sets an int-valued socket option.
         set_option(fd: int, level: int, name: int, value: int) -> Result[int, int] static is

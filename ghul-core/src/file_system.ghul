@@ -290,6 +290,16 @@ namespace IO is
         @intrinsic("host.file_written")
         _file_written(path: string, content: string) static
 
+        create_new(full_path: string) -> bool static is
+            if is_file(full_path) \/ is_directory(full_path) then
+                return false
+            fi
+
+            write(full_path, Ghul._array_new[ubyte](0))
+
+            return true
+        si
+
         remove(full_path: string) -> bool static => _files.remove(full_path)
 
         create_directory(full_path: string) static is
@@ -431,6 +441,9 @@ namespace IO is
             if _HOST_FILES.available then _HOST_FILES.append(path, bytes) else _MEMORY_FILES.append(path, bytes) fi
         si
 
+        create_new(full_path: string) -> bool static =>
+            if _HOST_FILES.available then _HOST_FILES.create_new(full_path) else _MEMORY_FILES.create_new(full_path) fi
+
         remove(full_path: string) -> bool static =>
             if _HOST_FILES.available then _HOST_FILES.remove(full_path) else _MEMORY_FILES.remove(full_path) fi
 
@@ -480,6 +493,8 @@ namespace IO is
         write(path: string, bytes: ARRAY[ubyte]) static => _HOST_FILES.write(path, bytes)
 
         append(path: string, bytes: ARRAY[ubyte]) static => _HOST_FILES.append(path, bytes)
+
+        create_new(full_path: string) -> bool static => _HOST_FILES.create_new(full_path)
 
         remove(full_path: string) -> bool static => _HOST_FILES.remove(full_path)
 
@@ -537,6 +552,22 @@ namespace IO is
             let full_path = _FILE_STORE.full(path)
 
             _check(_write(full_path, bytes, true), full_path)
+        si
+
+        // Makes an empty file at `full_path`, for its owner alone, where
+        // nothing is there. Answers false, changing nothing, where something
+        // is. Looking and making are one operation, so no other program can
+        // put a file or a link there in between.
+        create_new(full_path: string) -> bool static is
+            let code = _create_new(full_path)
+
+            if code == 5 then
+                return false
+            fi
+
+            _check(code, full_path)
+
+            return true
         si
 
         // Deletes the file at `full_path`, answering whether there was one.
@@ -728,6 +759,36 @@ namespace IO is
         close(descriptor: int, full_path: string) static =>
             _check(_close(descriptor), full_path)
 
+        // Answers 0, 5 where something is at `path` already, or one of the
+        // codes _failure turns into an exception.
+        _create_new(path: string) -> int static is
+            let flags = _POSIX_FILES.O_WRONLY | _POSIX_FILES.O_CREAT | _POSIX_FILES.O_EXCL | _POSIX_FILES.O_CLOEXEC
+
+            do
+                let opened = _POSIX_FILES.open(path, flags, 0x180u)
+
+                if let failed: Ghul.Result.ERROR[int, int] = opened then
+                    let error = failed.error
+
+                    if error == _POSIX_FILES.EINTR then
+                        continue
+                    elif error == _POSIX_FILES.EEXIST then
+                        return 5
+                    elif error == _POSIX_FILES.ENOENT \/ error == _POSIX_FILES.ENOTDIR then
+                        return 2
+                    elif error == _POSIX_FILES.EACCES \/ error == _POSIX_FILES.EPERM \/ error == _POSIX_FILES.EROFS then
+                        return 3
+                    fi
+
+                    return 4
+                fi
+
+                _POSIX_FILES.close(opened!)
+
+                return 0
+            od
+        si
+
         @intrinsic("host.file_open_read")
         _open_read(path: string) -> int static
 
@@ -801,6 +862,11 @@ namespace IO is
         // Closes the file `descriptor`.
         close(descriptor: int, full_path: string) static =>
             _check(_close(descriptor), full_path)
+
+        // Answers 0, 5 where something is at `path` already, or one of the
+        // codes _failure turns into an exception.
+        @intrinsic("host.file_create_new")
+        _create_new(path: string) -> int static
 
         @intrinsic("host.file_open_read")
         _open_read(path: string) -> int static

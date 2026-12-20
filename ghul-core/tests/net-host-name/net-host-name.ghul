@@ -1,0 +1,9 @@
+// Net.host_name is the name the system's own command prints.
+
+use default
+use Ghul.Result
+
+let name = Net.host_name()!
+let expected = (await Process.run("uname", ["-n"])!).output.trim()
+
+write_line("{name.length > 0} {name =~ expected}")

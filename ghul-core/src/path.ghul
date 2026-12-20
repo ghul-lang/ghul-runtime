@@ -136,5 +136,38 @@ namespace IO is
         /// The directory for temporary files, ending with a separator: TEMP
         /// or TMP on Windows, `/tmp/` elsewhere.
         get_temp_path() -> string static => PATH_RULES.host.temp_path()
+
+        /// Makes an empty file with a new, random name in the directory for
+        /// temporary files, and returns its full path. The file is new: a
+        /// name that is already taken, even by a symbolic link, is never
+        /// used. On Linux and macOS only its owner can read or write it.
+        /// Nothing deletes the file, so delete it when you finish with it.
+        /// Throws `DirectoryNotFoundException` if the directory doesn't
+        /// exist, and `Ghul.UnauthorizedAccessException` if you can't write
+        /// to it.
+        get_temp_file_name() -> string static is
+            let directory = get_temp_path()
+
+            do
+                let path = combine(directory, "tmp{_random_name(6)}.tmp")
+
+                if _FILE_STORE.create_new(path) then
+                    return path
+                fi
+            od
+        si
+
+        // `length` letters and digits from the operating system's secure
+        // random numbers.
+        _random_name(length: int) -> string static is
+            let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+            let chars = Ghul._array_new[char](length)
+
+            for i in 0..length do
+                Ghul._array_set(chars, i, alphabet[Crypto.RandomNumberGenerator.get_int32(alphabet.length)])
+            od
+
+            return string(chars)
+        si
     si
 si

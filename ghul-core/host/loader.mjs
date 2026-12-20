@@ -285,6 +285,9 @@ export async function run(options = {}) {
         net_close: (handle) => inbox.post("net_close", [handle]),
         net_resolve: (host) => inbox.start("net_resolve", [host]),
 
+        // The computer's name, which a page is not given.
+        net_host_name: () => (is_node ? node_os.hostname() : null),
+
         // HTTP requests, run by the inbox's helper in the same way. A
         // page's program can make these too. The headers are a name and a
         // value on alternate lines, the body text carrying a byte in each
@@ -1569,6 +1572,17 @@ function node_files() {
                 append ? node_fs.appendFileSync(String(path), bytes) : node_fs.writeFileSync(String(path), bytes));
         },
 
+        // Makes an empty file only its owner can use, or answers 5 where
+        // something is at `path` already.
+        file_create_new(path) {
+            try {
+                node_fs.closeSync(node_fs.openSync(String(path), "wx", 0o600));
+                return 0;
+            } catch (error) {
+                return error?.code === "EEXIST" ? 5 : code_for(error, String(path));
+            }
+        },
+
         // A file that is not there is no failure, as .NET's File.Delete
         // does nothing for one, unless its directory is not there either.
         file_delete(path) {
@@ -1722,6 +1736,7 @@ const no_files = {
     file_read_chunk: () => null,
     file_close: () => 4,
     file_write_text: () => 4,
+    file_create_new: () => 4,
     file_delete: () => 4,
     file_rename: () => 4,
     file_modified_milliseconds: () => -1,
