@@ -1,0 +1,120 @@
+@@IF.wasm()
+
+// HTTP requests on wasm: the host's helper makes each one with fetch, so the
+// program's other tasks go on meanwhile. A page has to be isolated and has to
+// run the program in a worker; elsewhere every request answers UNSUPPORTED.
+namespace Ghul.Internal is
+    use Concurrency.Future
+    use Ghul.Result
+    use Collections.LIST
+    use ARRAY = Ghul.Intrinsics.Staging.ARRAY
+
+    use Address = Net.Address
+    use Endpoint = Net.Endpoint
+    use Error = IO.Error
+
+    // A response whose body the host holds until the program has read or
+    // released it.
+    class HOST_RESPONSE is
+        // The most bytes one read asks for.
+        PIECE: int static => 65536
+
+        _handle: int
+
+        // The status code, such as 200.
+        status: int public
+
+        // Each header's name, in lower case, and value, in the order the
+        // host gives them.
+        headers: LIST[(name: string, value: string)] public
+
+        init(handle: int, status: int, headers: LIST[(name: string, value: string)]) is
+            _handle = handle
+            self.status = status
+            self.headers = headers
+        si
+
+        // The next bytes of the body; none at its end.
+        read() -> Future[Result[ARRAY[ubyte], Error]] is
+            let (status, answer) = await HOST_OPERATION.wait(HOST_HTTP.start_read(_handle, PIECE))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[ARRAY[ubyte], Error](HOST_HTTP.failure(status, answer, ""))
+            fi
+
+            return Result.OK[ARRAY[ubyte], Error](HOST_INBOX.bytes_of(answer))
+        si
+
+        // Abandons whatever has not been read.
+        release() is
+            HOST_HTTP.release_handle(_handle)
+        si
+    si
+
+    // The host's HTTP requests, and what their answers mean.
+    class HOST_HTTP is
+        // Sends a request, answering once the response's headers arrive.
+        //
+        // `headers` is a name and a value on alternate lines, `body` is null
+        // to send none, and `timeout_ms` covers reading the body too, or is 0
+        // for no limit. A page's browser sends its own User-Agent.
+        send(method: string, url: string, headers: string, body: ARRAY[ubyte]?, timeout_ms: int, follow: bool) -> Future[Result[HOST_RESPONSE, Error]] static is
+            let text: string? mut = null
+
+            if let bytes = body then
+                text = HOST_INBOX.text_of(bytes, 0, bytes.count)
+            fi
+
+            let (status, answer) = await HOST_OPERATION.wait(start(method, url, headers, text, timeout_ms, follow))
+
+            if status != HOST_INBOX.DONE then
+                return Result.ERROR[HOST_RESPONSE, Error](failure(status, answer, url))
+            fi
+
+            let lines = answer.split('\n')
+            let found = LIST[(name: string, value: string)]()
+            let i mut = 2
+
+            while i + 1 < lines.count do
+                found.add((lines[i], lines[i + 1]))
+                i = i + 2
+            od
+
+            return Result.OK[HOST_RESPONSE, Error](HOST_RESPONSE(int.parse(lines[0]), int.parse(lines[1]), found))
+        si
+
+        // What a request for `url` that did not succeed answers, from its
+        // status and the host's lines: a code, a message, and the address
+        // and port it was for where the host knows them.
+        failure(status: int, answer: string, url: string) -> Error static is
+            if status < 0 then
+                return Error.UNSUPPORTED("this program's host can't send HTTP requests")
+            fi
+
+            let lines = answer.split('\n')
+            let code = lines[0]
+            let endpoint mut = Endpoint(Address.ANY, 0)
+
+            if lines.count > 3 then
+                if let address = Address.parse(lines[2]) then
+                    endpoint = Endpoint(address, int.parse(lines[3]))
+                fi
+            fi
+
+            if status == HOST_INBOX.FAILED /\ (code =~ "ENOTFOUND" \/ code =~ "EAI_AGAIN" \/ code =~ "ENODATA") then
+                return Error.NOT_FOUND(url)
+            fi
+
+            return HOST_NET.failure(status, if lines.count > 1 then "{code}\n{lines[1]}" else answer fi, endpoint)
+        si
+
+        @intrinsic("host.http_start")
+        start(method: string, url: string, headers: string, body: string?, timeout_ms: int, follow: bool) -> int static
+
+        @intrinsic("host.http_read")
+        start_read(handle: int, max: int) -> int static
+
+        @intrinsic("host.http_release")
+        release_handle(handle: int) static
+    si
+si

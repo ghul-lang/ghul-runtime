@@ -1,0 +1,105 @@
+use default
+
+use Collections.LIST
+use Concurrency.Future
+use Net
+
+use Ghul.Internal.HOST_HTTP
+use Ghul.Internal.HOST_RESPONSE
+
+// Requests the host makes for the program, to a server in the same program:
+// the two only finish if each lets the other run while it waits.
+
+// Answers each request by its path, until the listener closes.
+serve(listener: Tcp.Listener) -> Future is
+    while let accepted: Ghul.Result.OK[Tcp.Connection, IO.Error] = await listener.accept() do
+        Concurrency.detach(answer(accepted.value))
+    od
+si
+
+answer(connection: Tcp.Connection) -> Future is
+    use connection
+
+    let first = await connection.receive_line()! ?? ""
+    let sent = LIST[string]()
+    let length mut = 0
+
+    while let line = await connection.receive_line()! /\ line.length > 0 do
+        let lower = line.to_lower()
+
+        if lower.starts_with("content-length: ") then length = int.parse(line.substring(16)) fi
+        if lower.starts_with("x-") then sent.add(line) fi
+    od
+
+    let path = first.split(' ')[1]
+
+    if path =~ "/slow" then
+        await Concurrency.sleep(5000)
+    elif path =~ "/moved" then
+        await reply(connection, "302 Found", "Location: /hello\r\n", "")
+    elif path =~ "/large" then
+        await reply(connection, "200 OK", "", string('x', 200000))
+    elif path =~ "/missing" then
+        await reply(connection, "404 Not Found", "", "nothing here")
+    else
+        await reply(connection, "200 OK", "X-Answer: yes\r\n", "{first} {sent} {length}")
+    fi
+si
+
+reply(connection: Tcp.Connection, status: string, headers: string, body: string) -> Future is
+    await connection.send("HTTP/1.1 {status}\r\n{headers}Content-Length: {body.length}\r\nConnection: close\r\n\r\n{body}")!
+si
+
+text_of(response: HOST_RESPONSE) -> Future[string] is
+    let text = Text.StringBuilder()
+
+    do
+        let piece = await response.read()!
+        if piece.count == 0 then return text.to_string() fi
+        for b in piece do text.append(char(int(b))) od
+    od
+si
+
+let listener = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+let base = "http://127.0.0.1:{listener.endpoint.port}"
+
+Concurrency.detach(serve(listener))
+
+let hello = await HOST_HTTP.send("GET", "{base}/hello", "X-One\n1\nX-Two\ntwo words", null, 10000, true)!
+let header = hello.headers |> find(h => h.name =~ "x-answer")
+
+write_line("{hello.status} {header?.value}: {await text_of(hello)}")
+
+let posted = await HOST_HTTP.send("POST", "{base}/post", "", [0ub, 200ub, 255ub] |> ARRAY(), 10000, true)!
+write_line("{posted.status}: {await text_of(posted)}")
+
+let missing = await HOST_HTTP.send("GET", "{base}/missing", "", null, 10000, true)!
+write_line("{missing.status}: {await text_of(missing)}")
+
+let followed = await HOST_HTTP.send("GET", "{base}/moved", "", null, 10000, true)!
+write_line("followed: {followed.status}")
+followed.release()
+
+let moved = await HOST_HTTP.send("GET", "{base}/moved", "", null, 10000, false)!
+write_line("not followed: {moved.status}")
+moved.release()
+
+// A body of more than one piece arrives whole.
+let large = await HOST_HTTP.send("GET", "{base}/large", "", null, 10000, true)!
+write_line("large: {(await text_of(large)).length}")
+
+// A response released is closed.
+large.release()
+write_line("released: {await large.read()}")
+
+write_line("slow: {error_of(await HOST_HTTP.send("GET", "{base}/slow", "", null, 200, true))}")
+
+let port = listener.endpoint.port
+listener.close()
+
+let refused = error_of(await HOST_HTTP.send("GET", "{base}/hello", "", null, 10000, true))
+write_line("refused: {refused.replace("{port}", "PORT")}")
+write_line("no such host: {error_of(await HOST_HTTP.send("GET", "http://nowhere.invalid/", "", null, 10000, true))}")
+
+error_of(result: Ghul.Result[HOST_RESPONSE, IO.Error]) -> string =>
+    if let failed: Ghul.Result.ERROR[HOST_RESPONSE, IO.Error] = result then "{failed.error}" else "answered" fi
