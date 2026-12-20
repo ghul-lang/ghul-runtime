@@ -121,6 +121,11 @@ const TERMINAL_STREAMS = ["stdin", "stdout", "stderr"];
 //   passed on before a read from standard input, a write to standard error,
 //   a process start or a flush, and when the program ends. By default, 0,
 //   each piece is passed on as it is written
+// - options.http_origins: the only origins the program can send HTTP requests
+//   to, each a string such as `https://example.com`, with the port if it isn't
+//   the scheme's own. A request to any other address fails without being sent,
+//   and redirects aren't followed, since a browser follows one without saying
+//   where it goes. By default requests can go anywhere
 //
 // A program that sends HTTP requests from a browser has to be run in a
 // Worker, on a page served as cross-origin isolated; anywhere else in a
@@ -181,7 +186,8 @@ export async function run(options = {}) {
     const input_files = Object.entries(options.files ?? {}).map(([path, content]) => [path, file_bytes(content)]);
     const files = (options.file_system ?? (options.files === undefined && options.onfile === undefined)) && is_node ? node_files() : no_files;
     const processes = is_node ? node_processes() : no_processes;
-    let inbox = is_node ? helper_inbox() : no_inbox;
+    const http_origins = options.http_origins?.map((origin) => scheme_and_host(new URL(origin))) ?? null;
+    let inbox = is_node ? helper_inbox(http_origins) : no_inbox;
 
     const started = performance.now();
 
@@ -456,7 +462,7 @@ export async function run(options = {}) {
     // Anywhere but Node the helper has to be running before the program is
     // entered, so it is started only for a program that can need it.
     if (!is_node && can_help() && WebAssembly.Module.imports(module).some((i) => i.module === "ghul:host" && i.name === "http_start")) {
-        const helper = helper_inbox();
+        const helper = helper_inbox(http_origins);
 
         if (await helper.prepare()) {
             inbox = helper;
@@ -1833,7 +1839,9 @@ function node_stdin(readSync) {
 // Under Node the helper is a worker thread, and runs sockets and processes
 // as well as requests. In a page's worker it is a worker of that one, and
 // runs requests only.
-function helper_inbox() {
+//
+// http_origins lists the only origins a request can go to, or is null for any.
+function helper_inbox(http_origins) {
     const RING_BYTES = 4 * 1024 * 1024;
     const HEADER = 64;
     const DATA = RING_BYTES - HEADER;
@@ -2417,8 +2425,29 @@ ${is_node ? `
                     return [cause.code ?? "EOTHER", message, cause.address ?? "", cause.port ?? ""].join(NEW_LINE);
                 };
 
+                // The only origins a request can go to, or null for any.
+                const ORIGINS = ${JSON.stringify(http_origins)};
+                const REDIRECTS = [301, 302, 303, 307, 308];
+
+                const scheme_and_host = ${scheme_and_host};
+
+                const allowed = (url) => {
+                    try {
+                        return ORIGINS === null || ORIGINS.includes(scheme_and_host(new URL(url)));
+                    } catch {
+                        return false;
+                    }
+                };
+
                 return {
                     http_start(id, [method, url, header_lines, body, timeout_ms, follow]) {
+                        if (!allowed(url)) {
+                            complete(id, FAILED, two_lines("EOTHER", ORIGINS.length === 0
+                                ? "requests aren't allowed here"
+                                : "requests are only allowed here to " + ORIGINS.join(" and ")));
+                            return;
+                        }
+
                         const limit = new AbortController();
                         const timer = timeout_ms > 0 ? setTimeout(() => limit.abort(), timeout_ms) : undefined;
                         let cancelled = false;
@@ -2446,12 +2475,19 @@ ${is_node ? `
                                 method,
                                 headers,
                                 body: body === null ? undefined : as_bytes(body),
-                                redirect: follow ? "follow" : "manual",
+                                redirect: follow && ORIGINS === null ? "follow" : "manual",
                                 credentials: "omit",
                                 referrerPolicy: "no-referrer",
                                 cache: "no-store",
                                 signal: limit.signal,
                             });
+
+                            if (follow && ORIGINS !== null && (response.type === "opaqueredirect" || REDIRECTS.includes(response.status))) {
+                                clearTimeout(timer);
+                                response.body?.cancel().catch(() => {});
+                                complete(id, FAILED, two_lines("EOTHER", "the site answered with a redirect, and redirects aren't followed here"));
+                                return;
+                            }
 
                             if (response.type === "opaqueredirect") {
                                 clearTimeout(timer);
@@ -2915,6 +2951,12 @@ const no_inbox = {
     inbox_cancel: () => {},
     inbox_test: () => -1,
 };
+
+// What http_origins compares. Not URL.origin, which for a blob: address is the
+// origin of the page that made it.
+function scheme_and_host(url) {
+    return `${url.protocol}//${url.host}`;
+}
 
 async function load(module) {
     if (module instanceof ArrayBuffer || ArrayBuffer.isView(module)) {

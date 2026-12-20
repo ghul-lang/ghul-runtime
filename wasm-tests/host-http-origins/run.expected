@@ -1,0 +1,23 @@
+one origin:
+listed: 200
+another name: Error.OTHER(message = requests are only allowed here to http://127.0.0.1:PORT)
+another port: Error.OTHER(message = requests are only allowed here to http://127.0.0.1:PORT)
+another scheme: Error.OTHER(message = requests are only allowed here to http://127.0.0.1:PORT)
+a name before an @: Error.OTHER(message = requests are only allowed here to http://127.0.0.1:PORT)
+a blob: Error.OTHER(message = requests are only allowed here to http://127.0.0.1:PORT)
+not an address: Error.OTHER(message = requests are only allowed here to http://127.0.0.1:PORT)
+a redirect: Error.OTHER(message = the site answered with a redirect, and redirects aren't followed here)
+a redirect not followed: 302
+
+none:
+listed: Error.OTHER(message = requests aren't allowed here)
+another name: Error.OTHER(message = requests aren't allowed here)
+another port: Error.OTHER(message = requests aren't allowed here)
+another scheme: Error.OTHER(message = requests aren't allowed here)
+a name before an @: Error.OTHER(message = requests aren't allowed here)
+a blob: Error.OTHER(message = requests aren't allowed here)
+not an address: Error.OTHER(message = requests aren't allowed here)
+a redirect: Error.OTHER(message = requests aren't allowed here)
+a redirect not followed: Error.OTHER(message = requests aren't allowed here)
+
+reached the server: [/listed, /moved, /moved]

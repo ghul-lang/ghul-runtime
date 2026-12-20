@@ -1,0 +1,92 @@
+use default
+
+use Collections.LIST
+use Concurrency.Future
+use Net
+
+use Ghul.Internal.HOST_HTTP
+use Ghul.Internal.HOST_RESPONSE
+
+// The loader's http_origins option. The program starts itself again with a
+// list of one origin, its own server's, and that run sends requests inside
+// and outside the list. What reached the server shows what was sent.
+
+let reached = LIST[string]()
+
+// Answers each request, until the listener closes, and notes its path.
+serve(listener: Tcp.Listener) -> Future is
+    while let accepted: Ghul.Result.OK[Tcp.Connection, IO.Error] = await listener.accept() do
+        Concurrency.detach(answer(accepted.value, listener.endpoint.port))
+    od
+si
+
+answer(connection: Tcp.Connection, port: int) -> Future is
+    use connection
+
+    let path = (await connection.receive_line()! ?? "").split(' ')[1]
+
+    reached.add(path)
+
+    while let line = await connection.receive_line()! /\ line.length > 0 do od
+
+    // The other name is another origin for the same server.
+    let head =
+        if path =~ "/moved" then
+            "302 Found\r\nLocation: http://localhost:{port}/after-redirect"
+        else
+            "200 OK"
+        fi
+
+    await connection.send("HTTP/1.1 {head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")!
+si
+
+// Starts this program again with `origins` as its list.
+start_again(origins: string, port: int) -> Future is
+    let script =
+        "import {{ run }} from './out/wasm/host-http-origins.mjs';"
+        "process.exitCode = await run({{ args: ['{port}'], http_origins: {origins},"
+        " stdout: (text) => process.stdout.write(text), stderr: (text) => process.stderr.write(text) }});"
+
+    let ended = await Process.run("node", ["--input-type=module", "--eval", script])!
+
+    write_line("{ended.output}{ended.error}".replace("{port}", "PORT"))
+si
+
+ask(name: string, url: string, follow: bool) -> Future is
+    let answer = await HOST_HTTP.send("GET", url, "", null, 10000, follow)
+
+    if let failed: Ghul.Result.ERROR[HOST_RESPONSE, IO.Error] = answer then
+        write_line("{name}: {failed.error}")
+    else
+        write_line("{name}: {answer!.status}")
+        answer!.release()
+    fi
+si
+
+if args.count == 0 then
+    let listener = await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let port = listener.endpoint.port
+
+    Concurrency.detach(serve(listener))
+
+    write_line("one origin:")
+    await start_again("['http://127.0.0.1:{port}']", port)
+
+    write_line("none:")
+    await start_again("[]", port)
+
+    listener.close()
+    write_line("reached the server: {reached}")
+else
+    let here = "http://127.0.0.1:{args[0]}"
+
+    await ask("listed", "{here}/listed", true)
+    await ask("another name", "http://localhost:{args[0]}/another-name", true)
+    await ask("another port", "http://127.0.0.1:1/another-port", true)
+    await ask("another scheme", "https://127.0.0.1:{args[0]}/another-scheme", true)
+    await ask("a name before an @", "{here}@localhost:{args[0]}/user", true)
+    await ask("a blob", "blob:{here}/blob", true)
+    await ask("not an address", "/relative", true)
+    await ask("a redirect", "{here}/moved", true)
+    await ask("a redirect not followed", "{here}/moved", false)
+fi
