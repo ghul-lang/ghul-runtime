@@ -325,7 +325,7 @@ namespace Ghul is
                 if property.can_read /\ property.get_index_parameters().count == 0 /\ _is_user_name(property.name) then
                     let readable = property
 
-                    members.add((name = readable.name, read = (v: object) -> object? => readable.get_value(v)))
+                    members.add((name = readable.name, read = _reader(property.property_type, v => readable.get_value(v))))
                 fi
             od
 
@@ -333,11 +333,24 @@ namespace Ghul is
                 if _is_user_name(member.name) then
                     let readable = member
 
-                    members.add((name = readable.name, read = (v: object) -> object? => readable.get_value(v)))
+                    members.add((name = readable.name, read = _reader(member.field_type, v => readable.get_value(v))))
                 fi
             od
 
             return _DISPLAY_TYPE_INFO(_works_out_speaks_for_itself(type), _is_compiled_by_ghul(type.assembly), members)
+        si
+
+        // Reflection reads a pointer as a System.Reflection.Pointer, whose
+        // text is its type name: a pointer displays as its address instead.
+        _reader(type: Ghul.Type, read: object -> object?) -> (object -> object?) static is
+            if !type.is_pointer then
+                return read
+            fi
+
+            @suppress("unsafe-pointer")
+            let read_address = (v: object) -> object? => cast word(System.Reflection.Pointer.unbox(read(v)!))
+
+            read_address
         si
 
         // The runtime itself, and any assembly referencing it, which is

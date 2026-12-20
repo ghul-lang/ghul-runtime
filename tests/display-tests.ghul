@@ -74,6 +74,8 @@ namespace Tests is
 
     class RENDERED_POINT(x: int, y: int)
 
+    struct RENDERED_LINK(value: int public, previous: ubyte ptr public, next: int ptr field public)
+
     union RenderedTree is
         LEAF(value: int)
         NODE(left: RenderedTree, right: RenderedTree)
@@ -359,6 +361,15 @@ namespace Tests is
         @Test()
         Render_a_class_with_no_to_string_as_its_members() is
             are_equal("RENDERED_POINT(x = 3, y = 4)", $(RENDERED_POINT(3, 4)))
+        si
+
+        @Test()
+        @suppress("unsafe-pointer")
+        Render_a_pointer_member_as_its_address() is
+            let link = RENDERED_LINK(1, cast ubyte ptr(0w), cast int ptr(8w))
+
+            are_equal("RENDERED_LINK(value = 1, previous = 0, next = 8)", $(link))
+            are_equal("RENDERED_LINK(value = 1, previous = 0, next = 8)", inspect(link))
         si
 
         @Test()
