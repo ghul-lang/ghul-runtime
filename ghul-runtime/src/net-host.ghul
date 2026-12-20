@@ -188,6 +188,10 @@ namespace Ghul.Internal is
             return (answer.substring(0, at), answer.substring(at + 1))
         si
 
+        // The computer's name, or null where the host doesn't give it.
+        @intrinsic("host.net_host_name")
+        host_name() -> string? static
+
         @intrinsic("host.net_connect")
         start_connect(address: string, port: int) -> int static
 

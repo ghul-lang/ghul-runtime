@@ -285,6 +285,9 @@ export async function run(options = {}) {
         net_close: (handle) => inbox.post("net_close", [handle]),
         net_resolve: (host) => inbox.start("net_resolve", [host]),
 
+        // The computer's name, which a page is not given.
+        net_host_name: () => (is_node ? node_os.hostname() : null),
+
         // HTTP requests, run by the inbox's helper in the same way. A
         // page's program can make these too. The headers are a name and a
         // value on alternate lines, the body text carrying a byte in each

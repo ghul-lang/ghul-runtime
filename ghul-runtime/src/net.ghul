@@ -97,6 +97,11 @@ namespace Net is
 
         return await Ghul.Internal.NET_HOST.resolve(host)
     si
+
+    /// The name of the computer the program runs on, as the operating system
+    /// gives it. A browser doesn't give a page the computer's name, so there
+    /// it is `IO.Error.UNSUPPORTED`.
+    host_name() -> Result[string, Error] => Ghul.Internal.NET_HOST.host_name()
 si
 
 namespace Ghul.Internal is
@@ -322,6 +327,35 @@ namespace Ghul.Internal is
 
         @IF.wasm()
         resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static => HOST_NET.resolve(host)
+
+        // .NET in a browser has a made-up name, so it isn't asked.
+        @IF.dotnet()
+        host_name() -> Result[string, Error] static is
+            if System.OperatingSystem.is_browser() then
+                return Result.ERROR[string, Error](no_host_name())
+            fi
+
+            try
+                return Result.OK[string, Error](System.Net.Dns.get_host_name())
+            catch e: System.Net.Sockets.SocketException
+                return Result.ERROR[string, Error](Error.OTHER(e.message))
+            yrt
+        si
+
+        @IF.llvm()
+        host_name() -> Result[string, Error] static => POSIX_NET.host_name()
+
+        @IF.wasm()
+        host_name() -> Result[string, Error] static =>
+            if let name = HOST_NET.host_name() then
+                Result.OK[string, Error](name)
+            else
+                Result.ERROR[string, Error](no_host_name())
+            fi
+
+        @IF.not.llvm()
+        no_host_name() -> Error static =>
+            Error.UNSUPPORTED("a program running in a browser cannot read the computer's name")
 
         // A .NET address as ours, a version 4 address mapped into version 6
         // answered as the version 4 one.

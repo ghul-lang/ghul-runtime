@@ -149,6 +149,12 @@ namespace Tests is
             are_equal(1, found.count)
             is_true(found[0] =~ Address.LOOPBACK)
         si
+
+        @Test()
+        give_the_name_of_the_computer() is
+            // .NET's machine name leaves out the domain
+            are_equal(System.Environment.machine_name, Net.host_name()!.split(['.'])[0])
+        si
     si
 
     @TestClass()
