@@ -10,6 +10,7 @@ strings: [a, b]
 tuple: (1, two)
 class: POINT(x = 1, y = 2)
 struct: PAIR(a = p, b = 3)
+pointers: LINK(previous = 0, next = 8)
 named: i am named
 variant: Shape.CIRCLE(radius = 5)
 enum: GREEN

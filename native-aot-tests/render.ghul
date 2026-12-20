@@ -25,6 +25,8 @@ struct PAIR is
     si
 si
 
+struct LINK(previous: ubyte ptr public, next: int ptr field public)
+
 class NAMED is
     init() is si
 
@@ -59,6 +61,9 @@ show(label: string, value: object?) is
     write_line("{label}: {value}")
 si
 
+@suppress("unsafe-pointer")
+link() -> LINK => LINK(cast ubyte ptr(0w), cast int ptr(8w))
+
 entry() is
     show("int", 42)
     show("bool", true)
@@ -72,6 +77,7 @@ entry() is
     show("tuple", (1, "two"))
     show("class", POINT(1, 2))
     show("struct", PAIR("p", 3))
+    show("pointers", link())
     show("named", NAMED())
     show("variant", Shape.CIRCLE(5))
     show("enum", Color.GREEN)
