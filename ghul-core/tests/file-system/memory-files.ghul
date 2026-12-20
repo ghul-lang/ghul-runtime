@@ -1,0 +1,6 @@
+namespace IO is
+    // The files in memory, which a program under Node doesn't otherwise use.
+    make_memory_file(path: string) -> bool => _MEMORY_FILES.create_new(path)
+
+    memory_file_length(path: string) -> int => _MEMORY_FILES.read(path).count
+si

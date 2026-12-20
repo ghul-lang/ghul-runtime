@@ -1,0 +1,5 @@
+namespace IO is
+    // What Path.get_temp_file_name makes its file with, for a name the test
+    // chooses.
+    make_file(path: string) -> bool => _FILE_STORE.create_new(path)
+si

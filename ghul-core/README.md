@@ -102,6 +102,8 @@ the member's own body and holds overrides to nothing, the member is marked
   rest at a time through `IO.Std` and its `in` reader
 - `tests/file-system` — `Path` against .NET's answers, and `File` and
   `Directory` answering as an empty file system that cannot be changed
+- `tests/temp-file-name` — a new temporary file: empty, for its owner alone, and
+  never in place of a file, a directory or a link that is there
 - `tests/tuples` — tuple elements read by position and by name, and a
   tuple destructured
 - `tests/tuple-hash` — tuples hash by their elements, and a set and a map keyed

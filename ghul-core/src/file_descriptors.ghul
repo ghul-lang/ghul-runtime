@@ -8,6 +8,7 @@ namespace IO is
         O_WRONLY: int static => 0x1
         O_RDWR: int static => 0x2
         O_CREAT: int static => 0x40
+        O_EXCL: int static => 0x80
         O_TRUNC: int static => 0x200
         O_APPEND: int static => 0x400
         O_CLOEXEC: int static => 0x80000
@@ -16,6 +17,7 @@ namespace IO is
         ENOENT: int static => 2
         EINTR: int static => 4
         EACCES: int static => 13
+        EEXIST: int static => 17
         ENOTDIR: int static => 20
         EISDIR: int static => 21
         ESPIPE: int static => 29

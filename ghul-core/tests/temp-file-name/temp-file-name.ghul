@@ -1,0 +1,35 @@
+// Path.get_temp_file_name makes a new empty file for its owner alone, with a
+// name it never gives twice, and making a file where a file, a directory or a
+// link is changes nothing.
+
+use default
+use Ghul.Result
+
+let paths = [IO.Path.get_temp_file_name() for _ in 0..50]
+let first = paths[0]
+let name = IO.Path.get_file_name(first)!
+
+write_line("{paths |> all(path => IO.File.exists(path))} {paths |> SET() |> count()}")
+write_line("{first =~ IO.Path.combine(IO.Path.get_temp_path(), name)} {name.length} {name.starts_with("tmp")} {IO.Path.get_extension(name)}")
+write_line("{IO.FileInfo(first).length} bytes, mode {(await Process.run("stat", ["-c", "%a", first])!).output.trim()}")
+
+IO.File.write_all_text(first, "kept")
+write_line(IO.File.read_all_text(first))
+
+let dangling = "{first}.link"
+await Process.run("ln", ["-s", "{first}.target", dangling])!
+
+write_line("{IO.make_file(first)} {IO.make_file("/tmp")} {IO.make_file(dangling)}")
+write_line("{IO.File.read_all_text(first)} {IO.File.exists("{first}.target")}")
+
+try
+    IO.make_file("{first}.none/new")
+catch e: IO.DirectoryNotFoundException
+    write_line("no directory")
+yrt
+
+IO.File.delete(dangling)
+
+for path in paths do
+    IO.File.delete(path)
+od
