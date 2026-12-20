@@ -92,4 +92,6 @@ entry() is
     let long = 0..105 |> map(i => i * 2)
     show("long", long)
     show("long again", long)
+
+    show("thread", Concurrency.start(() => 6 * 7).join())
 si
