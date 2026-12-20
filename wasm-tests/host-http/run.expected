@@ -1,0 +1,10 @@
+200 yes: GET /hello HTTP/1.1 [X-One: 1, X-Two: two words] 0
+200: POST /post HTTP/1.1 [] 3
+404: nothing here
+followed: 200
+not followed: 302
+large: 200000
+released: Result.ERROR[ARRAY[ubyte], Error](error = Error.CLOSED)
+slow: Error.TIMED_OUT(endpoint = 0.0.0.0:0)
+refused: Error.REFUSED(endpoint = 127.0.0.1:PORT)
+no such host: Error.NOT_FOUND(name = http://nowhere.invalid/)

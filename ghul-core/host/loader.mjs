@@ -122,6 +122,10 @@ const TERMINAL_STREAMS = ["stdin", "stdout", "stderr"];
 //   a process start or a flush, and when the program ends. By default, 0,
 //   each piece is passed on as it is written
 //
+// A program that sends HTTP requests from a browser has to be run in a
+// Worker, on a page served as cross-origin isolated; anywhere else in a
+// browser its requests are refused as unsupported.
+//
 // Answers the program's exit status.
 export async function run(options = {}) {
     const args = options.args ?? [];
@@ -177,7 +181,7 @@ export async function run(options = {}) {
     const input_files = Object.entries(options.files ?? {}).map(([path, content]) => [path, file_bytes(content)]);
     const files = (options.file_system ?? (options.files === undefined && options.onfile === undefined)) && is_node ? node_files() : no_files;
     const processes = is_node ? node_processes() : no_processes;
-    const inbox = is_node ? node_inbox() : no_inbox;
+    let inbox = is_node ? helper_inbox() : no_inbox;
 
     const started = performance.now();
 
@@ -274,6 +278,15 @@ export async function run(options = {}) {
         net_close_sending: (handle) => inbox.start("net_close_sending", [handle]),
         net_close: (handle) => inbox.post("net_close", [handle]),
         net_resolve: (host) => inbox.start("net_resolve", [host]),
+
+        // HTTP requests, run by the inbox's helper in the same way. A
+        // page's program can make these too. The headers are a name and a
+        // value on alternate lines, the body text carrying a byte in each
+        // code unit, or null to send none.
+        http_start: (method, url, headers, body, timeout_ms, follow) =>
+            inbox.start("http_start", [String(method), String(url), String(headers), body === null ? null : String(body), timeout_ms, follow !== 0 && follow !== false]),
+        http_read: (handle, max) => inbox.start("http_read", [handle, max]),
+        http_release: (handle) => inbox.post("http_release", [handle]),
 
         // Runs the program process_begin and process_add_argument named
         // in the inbox's helper, answering the operation's id, or -1
@@ -440,6 +453,16 @@ export async function run(options = {}) {
         host.inbox_wait = new WebAssembly.Suspending((ms) => (flush_stdout(), inbox.inbox_wait_suspended(ms)));
     }
 
+    // Anywhere but Node the helper has to be running before the program is
+    // entered, so it is started only for a program that can need it.
+    if (!is_node && can_help() && WebAssembly.Module.imports(module).some((i) => i.module === "ghul:host" && i.name === "http_start")) {
+        const helper = helper_inbox();
+
+        if (await helper.prepare()) {
+            inbox = helper;
+        }
+    }
+
     instance = await WebAssembly.instantiate(module, imports);
 
     const unhandled = (error) => {
@@ -467,47 +490,51 @@ export async function run(options = {}) {
         }
     };
 
-    let code;
-
     try {
-        if (suspends) {
-            await WebAssembly.promising(instance.exports._start)();
-        } else {
-            instance.exports._start();
-        }
+        let code;
 
-        code = instance.exports._exit_code();
-    } catch (error) {
-        if (!(error instanceof Exit)) {
-            // What the program wrote before it failed comes before the
-            // report, if it can still be written.
-            try {
-                flush_stdout();
-            } catch {
+        try {
+            if (suspends) {
+                await WebAssembly.promising(instance.exports._start)();
+            } else {
+                instance.exports._start();
             }
 
-            const status = unhandled(error);
+            code = instance.exports._exit_code();
+        } catch (error) {
+            if (!(error instanceof Exit)) {
+                // What the program wrote before it failed comes before the
+                // report, if it can still be written.
+                try {
+                    flush_stdout();
+                } catch {
+                }
 
-            sweep();
+                const status = unhandled(error);
 
-            return status;
+                sweep();
+
+                return status;
+            }
+
+            code = error.code;
         }
 
-        code = error.code;
+        sweep();
+
+        // A return and an exit both end here, and what is still held is
+        // written; a write that fails now fails the program, as it would have
+        // had it been written straight away.
+        try {
+            flush_stdout();
+        } catch (error) {
+            return unhandled(error);
+        }
+
+        return code;
+    } finally {
+        inbox.close();
     }
-
-    sweep();
-
-    // A return and an exit both end here, and what is still held is
-    // written; a write that fails now fails the program, as it would have
-    // had it been written straight away.
-    try {
-        flush_stdout();
-    } catch (error) {
-        return unhandled(error);
-    }
-
-    return code;
 }
 
 // Standard input, read as the program asks for it: a line, a character,
@@ -1798,11 +1825,15 @@ function node_stdin(readSync) {
 //
 // The helper is started on the first operation and unref'd, so it never
 // holds the process open: operations still running when the program ends
-// are abandoned. A helper that stops beating is lost: the events that
+// are abandoned. In a page it is stopped as the program ends instead. A helper that stops beating is lost: the events that
 // would report it never reach a thread inside a wasm call, so the program
 // checks the heart while it waits, and fails every operation outstanding
 // when the heart has been still for HEART_TIMEOUT_MS.
-function node_inbox() {
+//
+// Under Node the helper is a worker thread, and runs sockets and processes
+// as well as requests. In a page's worker it is a worker of that one, and
+// runs requests only.
+function helper_inbox() {
     const RING_BYTES = 4 * 1024 * 1024;
     const HEADER = 64;
     const DATA = RING_BYTES - HEADER;
@@ -1820,7 +1851,7 @@ function node_inbox() {
 
     // Whether the program can be told of a signal: only Node's main thread
     // is, and only while the engine can suspend the program.
-    const SIGNALS_ARRIVE = node_worker_threads.isMainThread && typeof WebAssembly.Suspending === "function";
+    const SIGNALS_ARRIVE = is_node && node_worker_threads.isMainThread && typeof WebAssembly.Suspending === "function";
 
     const CANCELLED = 2;
     const LOST = 3;
@@ -1853,14 +1884,26 @@ function node_inbox() {
         // An async IIFE importing what it needs, for the reason
         // stdin_pump's helper gives.
         (async () => {
+            const ON_NODE = ${is_node};
+${is_node ? `
             const { workerData, parentPort } = await import("node:worker_threads");
             const net = await import("node:net");
             const dns = await import("node:dns");
             const child_process = await import("node:child_process");
             const os = await import("node:os");
 
-            const view = new Int32Array(workerData.ring);
-            const bytes = new Uint8Array(workerData.ring);
+            const ring = workerData.ring;
+            const receive = (take) => parentPort.on("message", take);
+` : `
+            const ring = await new Promise((resolve) => { self.onmessage = ({ data }) => resolve(data.ring); });
+
+            const receive = (take) => {
+                self.onmessage = ({ data }) => take(data);
+                self.postMessage("ready");
+            };
+`}
+            const view = new Int32Array(ring);
+            const bytes = new Uint8Array(ring);
             const HEADER = ${HEADER};
             const DATA = ${DATA};
             const ENTRY_HEAD = ${ENTRY_HEAD};
@@ -2013,9 +2056,11 @@ function node_inbox() {
                 // answered with. A connection is paused between receives,
                 // so what arrives waits in the kernel, and in chunks,
                 // until the program asks for it.
-                ...net_operations(),
+                ...(ON_NODE ? net_operations() : {}),
 
-                ...process_operations(),
+                ...(ON_NODE ? process_operations() : {}),
+
+                ...http_operations(),
             };
 
 
@@ -2342,7 +2387,138 @@ function node_inbox() {
                 };
             }
 
-            parentPort.on("message", (message) => {
+            // Responses whose bodies the program is reading, by handle. A
+            // request's time limit runs until its body has been read.
+            function http_operations() {
+                const responses = new Map();
+                let next_handle = 1;
+
+                const NEW_LINE = String.fromCharCode(10);
+
+                // Why a request failed, as its code and message and, where
+                // it is known, the address and port it was for.
+                const failed = (error, limit) => {
+                    if (limit.signal.aborted) {
+                        return two_lines("ETIMEDOUT", "the request took too long");
+                    }
+
+                    // A browser gives every failure the same error, and
+                    // keeps the reason from the page.
+                    if (!ON_NODE && error instanceof TypeError) {
+                        return two_lines("EOTHER", "the browser couldn't get a response, or the site doesn't let other sites' pages read it");
+                    }
+
+                    let cause = error.cause ?? error;
+
+                    if (Array.isArray(cause.errors) && cause.errors.length > 0) cause = cause.errors[0];
+
+                    const message = cause.message || error.message;
+
+                    return [cause.code ?? "EOTHER", message, cause.address ?? "", cause.port ?? ""].join(NEW_LINE);
+                };
+
+                return {
+                    http_start(id, [method, url, header_lines, body, timeout_ms, follow]) {
+                        const limit = new AbortController();
+                        const timer = timeout_ms > 0 ? setTimeout(() => limit.abort(), timeout_ms) : undefined;
+                        let cancelled = false;
+
+                        const headers = [];
+                        const lines = header_lines.split(NEW_LINE);
+
+                        for (let i = 0; i + 1 < lines.length; i += 2) {
+                            // A browser sends its own, and some refuse a
+                            // request that tries to change it.
+                            if (ON_NODE || lines[i].toLowerCase() !== "user-agent") {
+                                headers.push([lines[i], lines[i + 1]]);
+                            }
+                        }
+
+                        cancels.set(id, () => {
+                            cancelled = true;
+                            limit.abort();
+                        });
+
+                        (async () => {
+                            // Nothing that belongs to the page's visitor
+                            // goes with the request.
+                            const response = await fetch(url, {
+                                method,
+                                headers,
+                                body: body === null ? undefined : as_bytes(body),
+                                redirect: follow ? "follow" : "manual",
+                                credentials: "omit",
+                                referrerPolicy: "no-referrer",
+                                cache: "no-store",
+                                signal: limit.signal,
+                            });
+
+                            if (response.type === "opaqueredirect") {
+                                clearTimeout(timer);
+                                complete(id, FAILED, two_lines("EOPAQUEREDIRECT", "a page can't read a redirect"));
+                                return;
+                            }
+
+                            const handle = next_handle++;
+                            const answer = [handle, response.status];
+
+                            for (const [name, value] of response.headers) answer.push(name, value);
+
+                            responses.set(handle, { reader: response.body?.getReader(), rest: null, limit, timer });
+                            complete(id, DONE, answer.join(NEW_LINE));
+                        })().catch((error) => {
+                            clearTimeout(timer);
+
+                            if (cancelled) {
+                                complete(id, CANCELLED, "");
+                            } else {
+                                complete(id, FAILED, failed(error, limit));
+                            }
+                        });
+                    },
+
+                    // The next bytes of a body, at most max; none at its end.
+                    http_read(id, [handle, max]) {
+                        const r = responses.get(Number(handle));
+
+                        if (r === undefined) {
+                            complete(id, FAILED, two_lines("ECANCELED", "the response is closed"));
+                            return;
+                        }
+
+                        (async () => {
+                            while (r.rest === null || r.rest.length === 0) {
+                                const next = r.reader === undefined ? { done: true } : await r.reader.read();
+
+                                if (next.done) {
+                                    complete(id, DONE, "");
+                                    return;
+                                }
+
+                                r.rest = next.value;
+                            }
+
+                            const piece = r.rest.subarray(0, max);
+
+                            r.rest = r.rest.subarray(piece.length);
+                            complete(id, DONE, piece);
+                        })().catch((error) => complete(id, FAILED, failed(error, r.limit)));
+                    },
+
+                    // Abandons what is left of a response. Nothing completes.
+                    http_release(_, [handle]) {
+                        const r = responses.get(Number(handle));
+
+                        if (r !== undefined) {
+                            responses.delete(Number(handle));
+                            clearTimeout(r.timer);
+                            r.reader?.cancel().catch(() => {});
+                        }
+                    },
+                };
+            }
+
+            receive((message) => {
                 if (message.cancel !== undefined) {
                     cancels.get(message.cancel)?.();
                     return;
@@ -2364,11 +2540,56 @@ function node_inbox() {
         })();
     `;
 
-    const start_helper = () => {
+    const make_ring = () => {
         const ring = new SharedArrayBuffer(RING_BYTES);
 
         view = new Int32Array(ring);
         bytes = new Uint8Array(ring);
+
+        return ring;
+    };
+
+    // Starts the helper in a page, answering whether it started. Chrome
+    // never delivers a message to a worker whose parent blocks before
+    // hearing from it, so this waits for an answer to the first one, and
+    // the program, which blocks, is entered after that.
+    const prepare = async () => {
+        const url = URL.createObjectURL(new Blob([worker_source], { type: "text/javascript" }));
+
+        try {
+            const helper = new Worker(url);
+
+            const ready = await new Promise((resolve) => {
+                const timer = setTimeout(() => resolve(false), HEART_TIMEOUT_MS);
+
+                const settle = (started) => {
+                    clearTimeout(timer);
+                    resolve(started);
+                };
+
+                helper.onmessage = () => settle(true);
+                helper.onerror = () => settle(false);
+                helper.postMessage({ ring: make_ring() });
+            });
+
+            if (!ready) {
+                helper.terminate();
+                return false;
+            }
+
+            worker = helper;
+            heart_at = Date.now();
+
+            return true;
+        } catch {
+            return false;
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    };
+
+    const start_helper = () => {
+        const ring = make_ring();
 
         worker = new node_worker_threads.Worker(worker_source, {
             eval: true,
@@ -2432,6 +2653,11 @@ function node_inbox() {
     // Starts operation `op` with `args` and answers its id. Once the
     // helper is lost, an operation started fails as lost at once.
     const start = (op, args) => {
+        // Only requests run in a page; no_inbox answers the rest the same.
+        if (!is_node && !op.startsWith("http_")) {
+            return -1;
+        }
+
         const id = take_id();
 
         if (lost) {
@@ -2635,8 +2861,15 @@ function node_inbox() {
     };
 
     return {
+        prepare,
         start,
         post,
+
+        // Stops the helper where it would otherwise outlive the program.
+        close() {
+            if (!is_node) worker?.terminate();
+        },
+
         inbox_wait,
         inbox_wait_suspended,
         signals_arrive: SIGNALS_ARRIVE,
@@ -2655,9 +2888,16 @@ function node_inbox() {
     };
 }
 
-// The host inbox where operations cannot run: a page or a Worker has no
-// helper yet, so every operation is refused, and a wait is a sleep.
+// Whether a program outside Node can have a helper: it has to be in a worker,
+// which can block where a page can't, and shared memory has to be allowed,
+// which takes a page served as cross-origin isolated.
+const can_help = () =>
+    typeof WorkerGlobalScope !== "undefined" && typeof Worker === "function" && globalThis.crossOriginIsolated === true;
+
+// The host inbox where operations cannot run: every operation is refused, and
+// a wait is a sleep.
 const no_inbox = {
+    close: () => {},
     signals_arrive: false,
     signal_next: () => -1,
     start: () => -1,
