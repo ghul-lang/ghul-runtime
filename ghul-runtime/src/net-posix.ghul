@@ -4,7 +4,6 @@ namespace Ghul.Internal is
     use Collections.LIST
     use Concurrency.Future
     use Ghul.Result
-    use Ghul.Interop.read
     use Ghul.Interop.elements
     use ARRAY = Ghul.Intrinsics.Staging.ARRAY
 
@@ -70,10 +69,10 @@ namespace Ghul.Internal is
         setsockopt(fd: int, level: int, name: int, value: int ref, length: uint) -> Result[int, int] static
 
         @extern("libc", "getaddrinfo")
-        getaddrinfo(node: string, service: word, hints: ADDRINFO ref, result: word ref) -> int static
+        getaddrinfo(node: string, service: word, hints: ADDRINFO ref, result: ADDRINFO ptr ref) -> int static
 
         @extern("libc", "freeaddrinfo")
-        freeaddrinfo(list: word) static
+        freeaddrinfo(list: ADDRINFO ptr) static
 
         @extern("libc", "gai_strerror", result = "copy")
         gai_strerror(code: int) -> string? static
@@ -137,11 +136,12 @@ namespace Ghul.Internal is
 
         // The addresses `host` names, looked up by the C library. Blocks
         // the calling thread while it looks.
+        @suppress("unsafe-pointer")
         resolve(host: string) -> Result[ARRAY[Address], Error] static is
             let hints mut = ADDRINFO()
             hints.socket_type = SOCK_STREAM
 
-            let list mut = 0w
+            let list mut = cast ADDRINFO ptr(0w)
             let code = getaddrinfo(host, 0w, hints ref, list ref)
 
             if code != 0 then
@@ -157,12 +157,12 @@ namespace Ghul.Internal is
             let addresses = LIST[Address]()
             let node mut = list
 
-            while node != 0w do
-                let info = read[ADDRINFO](node, 0)
+            while !(node == null) do
+                let info = node!
                 let bytes = LIST[ubyte]()
 
                 for i in 0..int(info.address_length) do
-                    bytes.add(read[ubyte](info.address, i))
+                    bytes.add((info.address + word(i))!)
                 od
 
                 if info.family == AF_INET \/ info.family == AF_INET6 then
@@ -193,9 +193,9 @@ namespace Ghul.Internal is
         socket_type: int field public
         protocol: int field public
         address_length: uint field public
-        address: word field public
+        address: ubyte ptr field public
         canonical_name: word field public
-        next: word field public
+        next: ADDRINFO ptr field public
 
         init() is si
     si
