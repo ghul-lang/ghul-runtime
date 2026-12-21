@@ -5,3 +5,7 @@ show one -|show 2 counter|update 3 counter
 6
 show 4|update 5 x
 [1, 2] 3
+show - dGV4dC9wbGFpbg==:aGk=
+show cA== aW1hZ2UvcG5n:cG5n dGV4dC9wbGFpbg==:cGljdHVyZQ==
+update cA== dGV4dC9wbGFpbg==:OQ==
+result - aW1hZ2UvcG5n:cG5n

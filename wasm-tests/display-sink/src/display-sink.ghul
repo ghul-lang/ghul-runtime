@@ -74,3 +74,24 @@ DISPLAY_SINKS.remove(sink)
 DISPLAY_SINKS.present_result(8)
 
 IO.Std.write_line("{results.results |> Pipes.join("|")} {sink.shown.count}")
+
+// A sink writing records, as a host reading another process's output takes
+// them; each part is Base64.
+class PICTURE: Renderable is
+    init() is si
+
+    representations() -> Collections.Iterable[(mime: string, content: ARRAY[ubyte])] pure =>
+        [(mime = "image/png", content = Text.Encoding.utf8.get_bytes("png"))]
+
+    to_string() -> string => "picture"
+si
+
+let records = DISPLAY_SINKS.records()
+
+DISPLAY_SINKS.install(records)
+display("hi")
+display(PICTURE(), "p")
+update_display(9, "p")
+DISPLAY_SINKS.present_result(10)
+DISPLAY_SINKS.present_result(PICTURE())
+DISPLAY_SINKS.remove(records)
