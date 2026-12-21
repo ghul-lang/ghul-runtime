@@ -307,6 +307,11 @@ namespace Tests is
         si
     si
 
+    words() -> string{} is
+        yield "a, b"
+        yield "c"
+    si
+
     counting(n: int) -> Ghul.Pipes.Pipe[int] is
         for i in 0..n do
             yield i
@@ -458,6 +463,16 @@ namespace Tests is
         @Test()
         Render_a_generator_as_its_elements() is
             are_equal("[0, 1, 2]", $(counting(3)))
+        si
+
+        // A generator that isn't a Pipe, and a pipe stage fused into one,
+        // quote their strings as any other sequence does.
+        @Test()
+        Inspect_a_generator_of_strings_with_the_strings_quoted() is
+            are_equal("[\"a, b\", \"c\"]", inspect(words()))
+            are_equal("[\"a, b\", \"c\"]", inspect(cast object(words())))
+            are_equal("[a, b, c]", $(words()))
+            are_equal("[\"A, B\", \"C\"]", inspect(["a, b", "c"] |> Ghul.Pipes.map(s => s.to_upper_invariant())))
         si
 
         @Test()
