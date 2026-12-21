@@ -1,0 +1,7 @@
+["a", "b"]
+1
+2
+show one -|show 2 counter|update 3 counter
+6
+show 4|update 5 x
+[1, 2] 3
