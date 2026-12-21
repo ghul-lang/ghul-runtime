@@ -1,0 +1,7 @@
+{
+    "name": "display-sink",
+    "targets": ["wasm", "llvm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

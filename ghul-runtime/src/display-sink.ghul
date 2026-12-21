@@ -1,4 +1,3 @@
-@@IF.dotnet()
 namespace Ghul is
     // Where display() sends a value: a host that shows values - a REPL, a
     // notebook, the playground - which shows it the way it shows a cell's
@@ -22,31 +21,31 @@ namespace Ghul is
     /// Holds the `DisplaySink` a host has installed for the process, if any.
     class DISPLAY_SINKS is
         _current: DisplaySink? static
-        _lock: object static
+        _lock: _DISPLAY_LOCK static
 
         init() static is
-            _lock = object()
+            _lock = _DISPLAY_LOCK()
         si
 
         /// The sink currently installed, or absent if no host has installed one.
         current: DisplaySink? static is
-            System.Threading.Monitor.enter(_lock)
+            _lock.enter()
 
             try
                 return _current
             finally
-                System.Threading.Monitor.exit(_lock)
+                _lock.exit()
             yrt
         si
 
         /// Installs `sink` to receive every value shown from here on.
         install(sink: DisplaySink) static is
-            System.Threading.Monitor.enter(_lock)
+            _lock.enter()
 
             try
                 _current = sink
             finally
-                System.Threading.Monitor.exit(_lock)
+                _lock.exit()
             yrt
         si
 
@@ -67,15 +66,51 @@ namespace Ghul is
         // Takes `sink` out, if it is still the one installed.
         /// Removes `sink`, if it is still the one installed.
         remove(sink: DisplaySink) static is
-            System.Threading.Monitor.enter(_lock)
+            _lock.enter()
 
             try
                 if _current == sink then
                     _current = null
                 fi
             finally
-                System.Threading.Monitor.exit(_lock)
+                _lock.exit()
             yrt
+        si
+    si
+
+    // What guards the installed sink: on wasm, which runs one thread, the
+    // core library's lock does nothing.
+    @IF.dotnet()
+    class _DISPLAY_LOCK is
+        _lock: System.Threading.Lock
+
+        init() is
+            _lock = System.Threading.Lock()
+        si
+
+        enter() is
+            _lock.enter()
+        si
+
+        exit() is
+            _lock.exit()
+        si
+    si
+
+    @IF.source_core()
+    class _DISPLAY_LOCK is
+        _lock: Ghul.Internal.LOCK
+
+        init() is
+            _lock = Ghul.Internal.LOCK()
+        si
+
+        enter() is
+            _lock.enter()
+        si
+
+        exit() is
+            _lock.exit()
         si
     si
 

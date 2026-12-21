@@ -1,0 +1,44 @@
+use Ghul
+
+// With no sink installed, each display writes a line of what inspect writes.
+display(["a", "b"])
+display(1, "counter")
+update_display(2, "counter")
+
+class RECORDING_SINK: DisplaySink is
+    shown: Collections.LIST[string]
+
+    init() is
+        shown = Collections.LIST[string]()
+    si
+
+    show(value: object?, id: string?) is
+        shown.add("show {inspect(value)} {id ?? "-"}")
+    si
+
+    update(value: object?, id: string) is
+        shown.add("update {inspect(value)} {id}")
+    si
+si
+
+let sink = RECORDING_SINK()
+
+DISPLAY_SINKS.install(sink)
+display("one")
+display(2, "counter")
+update_display(3, "counter")
+DISPLAY_SINKS.remove(sink)
+
+IO.Std.write_line(sink.shown |> Pipes.join("|"))
+
+// A sink made of two functions, and output going back to standard output
+// once it is removed.
+let seen = Collections.LIST[string]()
+let functions = DISPLAY_SINKS.install((value, id) => seen.add("show {value}"), (value, id) => seen.add("update {value} {id}"))
+
+display(4)
+update_display(5, "x")
+DISPLAY_SINKS.remove(functions)
+display(6)
+
+IO.Std.write_line(seen |> Pipes.join("|"))
