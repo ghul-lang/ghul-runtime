@@ -12,6 +12,13 @@ namespace Ghul is
 
         /// Shows `value` in place of what `show` displayed under `id`.
         update(value: object?, id: string)
+
+        /// Receives the value the code a host ran ended on, such as a REPL
+        /// cell's final value, before the host shows it as text. By default
+        /// it does nothing; a sink overrides it to show the value in another
+        /// form as well, such as a `Renderable`'s representations.
+        result(value: object?) is
+        si
     si
 
     // The sink a host installed, if any. One sink serves the process: a
@@ -61,6 +68,15 @@ namespace Ghul is
             install(sink)
 
             return sink
+        si
+
+        /// Hands `value`, the value the code a host ran ended on, to the
+        /// installed sink's `result`. Does nothing if no sink is installed.
+        /// The compiler calls it for a native REPL cell's final value.
+        present_result(value: object?) static is
+            if let sink = current then
+                sink.result(value)
+            fi
         si
 
         // Takes `sink` out, if it is still the one installed.
