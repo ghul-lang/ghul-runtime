@@ -29,9 +29,14 @@ namespace Ghul is
     class DISPLAY_SINKS is
         _current: DisplaySink? static
         _lock: _DISPLAY_LOCK static
+        _records: DisplaySink? static
 
         init() static is
             _lock = _DISPLAY_LOCK()
+
+            if ENVIRONMENT.instance["GHUL_DISPLAY_RECORDS"] =~ "1" then
+                _records = _RECORD_SINK()
+            fi
         si
 
         /// The sink currently installed, or absent if no host has installed one.
@@ -74,10 +79,19 @@ namespace Ghul is
         /// installed sink's `result`. Does nothing if no sink is installed.
         /// The compiler calls it for a native REPL cell's final value.
         present_result(value: object?) static is
-            if let sink = current then
+            if let sink = target then
                 sink.result(value)
             fi
         si
+
+        // The sink a value goes to: the one installed, or with none, the
+        // one writing records where the process was started with
+        // GHUL_DISPLAY_RECORDS=1.
+        /// The installed sink, or, if none is installed and the environment variable `GHUL_DISPLAY_RECORDS` was `1` when the program started, one that writes each value to standard output as a record a host reads. Absent otherwise.
+        target: DisplaySink? static => current ?? _records
+
+        /// A new sink that writes each value as one line of standard output for a host to read: the character U+0003, the kind (`show`, `update` or `result`), the display id or `-`, and each representation as its MIME type and content, both Base64, joined by a colon. An id is Base64 too. `show` and `update` end with `text/plain`, what `inspect` writes; `result` writes a line only for a `Renderable`, since the host has the value's text already.
+        records() -> DisplaySink static => _RECORD_SINK()
 
         // Takes `sink` out, if it is still the one installed.
         /// Removes `sink`, if it is still the one installed.
@@ -130,6 +144,46 @@ namespace Ghul is
         si
     si
 
+    // The sink records() makes, for a host that runs the program in another
+    // process and so cannot install a sink of its own.
+    class _RECORD_SINK: DisplaySink is
+        init() is si
+
+        show(value: object?, id: string?) is
+            _write("show", id, value, true)
+        si
+
+        update(value: object?, id: string) is
+            _write("update", id, value, true)
+        si
+
+        result(value: object?) is
+            if value? /\ isa Renderable(value) then
+                _write("result", null, value, false)
+            fi
+        si
+
+        _write(kind: string, id: string?, value: object?, with_text: bool) static is
+            let line = Text.StringBuilder()
+
+            line.append("\u0003{kind} {if let given = id then _encode(given) else "-" fi}")
+
+            if let renderable: Renderable = value then
+                for representation in renderable.representations() do
+                    line.append(" {_encode(representation.mime)}:{Text.to_base64(representation.content)}")
+                od
+            fi
+
+            if with_text then
+                line.append(" {_encode("text/plain")}:{_encode(inspect(value))}")
+            fi
+
+            IO.Std.write_line(line.to_string())
+        si
+
+        _encode(text: string) -> string static => Text.to_base64(Text.Encoding.utf8.get_bytes(text))
+    si
+
     class _FUNCTION_DISPLAY_SINK(_show: (object?, string?) -> void, _update: (object?, string) -> void): DisplaySink is
         show(value: object?, id: string?) is
             _show(value, id)
@@ -145,7 +199,7 @@ namespace Ghul is
     // holding what `inspect` writes for it.
     /// Shows `value` now, through the installed sink, or as a line of standard output if none is installed.
     display(value: object?) is
-        if let sink = DISPLAY_SINKS.current then
+        if let sink = DISPLAY_SINKS.target then
             sink.show(value, null)
         else
             IO.Std.write_line(inspect(value))
@@ -155,7 +209,7 @@ namespace Ghul is
     // Shows a value now, under an id update_display can replace it by.
     /// Shows `value` now, under `id`, so `update_display` can later replace it.
     display(value: object?, id: string) is
-        if let sink = DISPLAY_SINKS.current then
+        if let sink = DISPLAY_SINKS.target then
             sink.show(value, id)
         else
             IO.Std.write_line(inspect(value))
@@ -167,7 +221,7 @@ namespace Ghul is
     // written as another line.
     /// Shows `value` in place of what `display` showed under `id`.
     update_display(value: object?, id: string) is
-        if let sink = DISPLAY_SINKS.current then
+        if let sink = DISPLAY_SINKS.target then
             sink.update(value, id)
         else
             IO.Std.write_line(inspect(value))
