@@ -475,11 +475,15 @@ namespace Tests is
             are_equal("System.Random", $(Ghul.Random(1)))
         si
 
+        // A function value's type is a delegate the compiler chose, which
+        // says nothing about the function.
         @Test()
-        Render_a_function_value_by_its_type() is
+        Render_a_function_value_as_function() is
             let double: object = (n: int) => n * 2
 
-            are_equal(double.to_string(), $(double))
+            are_equal("function", $(double))
+            are_equal("function", inspect(double))
+            are_equal("[function]", $([double]))
         si
 
         @Test()
