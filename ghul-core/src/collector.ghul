@@ -273,7 +273,7 @@ namespace Ghul.Internal.Collector is
         let result = _allocate_for_c(size, 0w)
 
         if result != 0w then
-            _fill(result, (size + 7w) / 8w * 8w, 0L)
+            _fill(result, ((size + 7w) >> 3) << 3, 0L)
         fi
 
         return result
@@ -315,9 +315,9 @@ namespace Ghul.Internal.Collector is
             _copy(memory, result, copied)
 
             if atomic == 0w then
-                let from = (copied + 7w) / 8w * 8w
+                let from = ((copied + 7w) >> 3) << 3
 
-                _fill(result + from, (size + 7w) / 8w * 8w - from, 0L)
+                _fill(result + from, (((size + 7w) >> 3) << 3) - from, 0L)
             fi
         fi
 
@@ -475,7 +475,7 @@ namespace Ghul.Internal.Collector is
             _make_due()
         fi
 
-        let count = (size + 80w + _BLOCK - 1w) / _BLOCK
+        let count = (size + 80w + _BLOCK - 1w) >> 16
 
         do
             let block = _take_blocks(count)
@@ -654,7 +654,7 @@ namespace Ghul.Internal.Collector is
     // Takes memory for at least `count` blocks from the system, as one free
     // run. More is taken at once as the heap grows.
     _grow(count: word) -> word is
-        let bytes mut = _mapped / 8w
+        let bytes mut = _mapped >> 3
 
         if bytes < 1048576w then
             bytes = 1048576w
@@ -677,8 +677,8 @@ namespace Ghul.Internal.Collector is
             fi
         fi
 
-        let start = (mapped + _BLOCK - 1w) / _BLOCK * _BLOCK
-        let span = (mapped + bytes - start) / _BLOCK
+        let start = ((mapped + _BLOCK - 1w) >> 16) << 16
+        let span = (mapped + bytes - start) >> 16
         let end = start + span * _BLOCK
         let region mut = start >> 32
 
@@ -842,7 +842,7 @@ namespace Ghul.Internal.Collector is
         while _stack_top != _stack do
             _stack_top = _stack_top - 16w
 
-            _mark_words(read[word](_stack_top, 0), read[word](_stack_top, 8) / 8w)
+            _mark_words(read[word](_stack_top, 0), read[word](_stack_top, 8) >> 3)
         od
     si
 
@@ -1037,7 +1037,7 @@ namespace Ghul.Internal.Collector is
     _new_table() -> word is
         let table = _map_or_fail(_BLOCK)
 
-        write[word](table, 8, _BLOCK / 16w - 1w)
+        write[word](table, 8, (_BLOCK >> 4) - 1w)
 
         return table
     si
@@ -1055,7 +1055,7 @@ namespace Ghul.Internal.Collector is
 
             result = _map_or_fail(bytes * 2w)
             _copy(table, result, bytes)
-            write[word](result, 8, bytes * 2w / 16w - 1w)
+            write[word](result, 8, (bytes >> 3) - 1w)
             _munmap(table, bytes)
         fi
 
