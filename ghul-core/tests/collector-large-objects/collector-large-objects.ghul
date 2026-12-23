@@ -1,0 +1,32 @@
+// Replaces arrays of two sizes, collecting each time. The memory the collector
+// takes from the system stays close to what the program keeps: a small array
+// goes where a small one was, and leaves the room a large one had for the next
+// large one.
+
+use default
+
+let nothing = [0L] |> ARRAY()
+let random = Ghul.Random(1)
+
+make(length: int) -> ARRAY[long] => repeat(1L, length) |> ARRAY()
+
+let small = [make(7000) for i in 0..200] |> LIST()
+let large = [make(400000) for i in 0..20] |> LIST()
+
+for i in 0..2000 do
+    let s = random.next(200)
+    let l = random.next(20)
+
+    small[s] = nothing
+    large[l] = nothing
+    Ghul.GC.get_total_memory(true)
+
+    small[s] = make(7000)
+    large[l] = make(400000)
+od
+
+let kept = (200L * 7000L + 20L * 400000L) * 8L
+let taken = Process.memory()
+
+IO.Std.error.write_line("kept {kept / 1048576L} MB, taken {taken / 1048576L} MB")
+write_line("in proportion: {taken < kept * 3L}")

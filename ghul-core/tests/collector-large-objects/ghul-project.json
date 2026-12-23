@@ -1,0 +1,9 @@
+{
+    "name": "collector-large-objects",
+    "targets": ["llvm"],
+    "sources": ["*.ghul"],
+    "native": { "collector": "ghul" },
+    "dependencies": {
+        "ghul-runtime": { "path": "../../.." }
+    }
+}
