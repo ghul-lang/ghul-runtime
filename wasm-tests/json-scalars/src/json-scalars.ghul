@@ -1,0 +1,193 @@
+// Every scalar type, written by `to_json` and read back by `from_json`: alone,
+// as a member, as a list's element, and as an optional member that is present
+// and then absent. Each type is tried at its extremes, or for a type with more
+// digits than a double can hold, at values that a double holds exactly.
+use default
+
+class Holder[T] is
+    value: T public
+    items: LIST[T] public
+
+    init() is
+        items = LIST[T]()
+    si
+si
+
+class Optionals is
+    a_bool: bool? public
+    a_byte: byte? public
+    a_ubyte: ubyte? public
+    a_short: short? public
+    a_ushort: ushort? public
+    a_int: int? public
+    a_uint: uint? public
+    a_long: long? public
+    a_ulong: ulong? public
+    a_word: word? public
+    a_uword: uword? public
+    a_single: single? public
+    a_double: double? public
+    a_char: char? public
+    a_string: string? public
+    a_bigint: bigint? public
+
+    init() is si
+si
+
+// Writes the text of each value alone, and reports what doesn't come back.
+check[T](name: string, values: T[]) is
+    let texts = LIST[string]()
+
+    for value in values do
+        let text = Json.write(Json.to_json(value))
+        texts.add(text)
+
+        let alone = Json.from_json(Json.parse(text), typeof T)
+
+        if !alone? \/ !(alone.get_type() =~ typeof T) \/ !(cast T(alone) =~ value) then
+            write_line("{name}: {value} alone is read back as {alone}")
+        fi
+
+        let holder = Holder[T]()
+        holder.value = value
+        holder.items.add(value)
+        holder.items.add(value)
+
+        let written = Json.write(Json.to_json(holder))
+        let expected = "{{\"value\":{text},\"items\":[{text},{text}]}}"
+
+        if !(written =~ expected) then
+            write_line("{name}: {value} is written as {written}")
+        fi
+
+        let read = cast Holder[T](Json.from_json(Json.parse(written), typeof Holder[T])!)
+
+        if !(read.value =~ value) then
+            write_line("{name}: {value} in a member is read back as {read.value}")
+        fi
+
+        if read.items.count != 2 \/ !(read.items[0] =~ value) \/ !(read.items[1] =~ value) then
+            write_line("{name}: {value} in a list is read back as {read.items}")
+        fi
+    od
+
+    write_line("{name}: {texts |> join(" ")}")
+si
+
+check_optionals() is
+    let absent = Json.write(Json.to_json(Optionals()))
+    let nothing = cast Optionals(Json.from_json(Json.parse(absent), typeof Optionals)!)
+
+    write_line(absent)
+    write_line("absent again: {Json.write(Json.to_json(nothing)) =~ absent}")
+
+    let all = Optionals()
+    all.a_bool = false
+    all.a_byte = byte.min_value
+    all.a_ubyte = ubyte.max_value
+    all.a_short = short.min_value
+    all.a_ushort = ushort.max_value
+    all.a_int = int.min_value
+    all.a_uint = uint.max_value
+    all.a_long = long.min_value
+    all.a_ulong = 9223372036854775808UL
+    all.a_word = word(long.min_value)
+    all.a_uword = uword(9223372036854775808UL)
+    all.a_single = single.max_value
+    all.a_double = double.max_value
+    all.a_char = '\uFFFF'
+    all.a_string = "text"
+    all.a_bigint = bigint.parse("1180591620717411303424")
+
+    let present = Json.write(Json.to_json(all))
+    let read = cast Optionals(Json.from_json(Json.parse(present), typeof Optionals)!)
+
+    write_line(present)
+    write_line("bool: {read.a_bool! =~ all.a_bool!}")
+    write_line("byte: {read.a_byte! =~ all.a_byte!}")
+    write_line("ubyte: {read.a_ubyte! =~ all.a_ubyte!}")
+    write_line("short: {read.a_short! =~ all.a_short!}")
+    write_line("ushort: {read.a_ushort! =~ all.a_ushort!}")
+    write_line("int: {read.a_int! =~ all.a_int!}")
+    write_line("uint: {read.a_uint! =~ all.a_uint!}")
+    write_line("long: {read.a_long! =~ all.a_long!}")
+    write_line("ulong: {read.a_ulong! =~ all.a_ulong!}")
+    write_line("word: {read.a_word! =~ all.a_word!}")
+    write_line("uword: {read.a_uword! =~ all.a_uword!}")
+    write_line("single: {read.a_single! =~ all.a_single!}")
+    write_line("double: {read.a_double! =~ all.a_double!}")
+    write_line("char: {read.a_char! =~ all.a_char!}")
+    write_line("string: {read.a_string! =~ all.a_string!}")
+    write_line("bigint: {read.a_bigint! =~ all.a_bigint!}")
+si
+
+class GenericOptional[T] is
+    value: T? public
+    init() is si
+si
+
+// The compiler makes an invalid module of this for wasm.
+@IF.wasm()
+check_generic_optional() is si
+
+@IF.not.wasm()
+check_generic_optional() is
+    let present = GenericOptional[ubyte]()
+    present.value = 200ub
+
+    let written = Json.write(Json.to_json(present))
+    let read = cast GenericOptional[ubyte](Json.from_json(Json.parse(written), typeof GenericOptional[ubyte])!)
+
+    if !(written =~ "{{\"value\":200}}") \/ !((read.value ?? 0ub) =~ 200ub) then
+        write_line("a generic optional: {written} {read.value}")
+    fi
+
+    let absent = Json.write(Json.to_json(GenericOptional[ubyte]()))
+
+    if !(absent =~ "{{\"value\":null}}") then
+        write_line("an absent generic optional: {absent}")
+    fi
+si
+
+refuse(text: string, type: Ghul.Type) is
+    try
+        write_line("{text} is read as {Json.from_json(Json.parse(text), type)}")
+    catch e: Ghul.Exception
+        write_line("refused: {text}")
+    yrt
+si
+
+entry() is
+    check("bool", [true, false])
+    check("byte", [byte.min_value, -1b, 0b, byte.max_value])
+    check("ubyte", [0ub, 128ub, ubyte.max_value])
+    check("short", [short.min_value, 0s, short.max_value])
+    check("ushort", [0us, 32768us, ushort.max_value])
+    check("int", [int.min_value, -1, 0, int.max_value])
+    check("uint", [0u, 2147483648u, uint.max_value])
+    check("long", [long.min_value, -9007199254740992L, 0L, 9007199254740992L])
+    check("ulong", [0UL, 9007199254740992UL, 9223372036854775808UL])
+    check("word", [word(int.min_value), 0w, word(int.max_value), word(long.min_value)])
+    check("uword", [0uw, uword(uint.max_value), uword(9223372036854775808UL)])
+    check("single", [single.min_value, -1.5s, 0.0s, 0.1s, 1.0e-45s, single.max_value])
+    check("double", [double.min_value, -1.5, 0.0, 0.1, 5.0e-324, 1.0e15, double.max_value])
+    check("char", ['a', '"', '\\', ' ', '\u0000', 'é', '\uFFFF'])
+    check("string", ["", "a\nb", "\uD83D\uDE00"])
+    check("bigint", [-9007199254740992n, 0n, 9007199254740992n, bigint.parse("1180591620717411303424")])
+
+    check_optionals()
+    check_generic_optional()
+
+    refuse("128", typeof byte)
+    refuse("-129", typeof byte)
+    refuse("256", typeof ubyte)
+    refuse("-1", typeof ubyte)
+    refuse("32768", typeof short)
+    refuse("65536", typeof ushort)
+    refuse("4294967296", typeof uint)
+    refuse("1e39", typeof single)
+    refuse("\"ab\"", typeof char)
+    refuse("\"\"", typeof char)
+    refuse("\"7\"", typeof uint)
+    refuse("3.7", typeof ubyte)
+si

@@ -288,6 +288,13 @@ namespace Tests is
         si
 
         @Test()
+        to_json__given_a_decimal__reads_it_directly() is
+            are_equal("-12.75", Json.write(Json.to_json(-12.75m)))
+            are_equal("{{\"value\":0.1}}", Json.write(Json.to_json(HOLDER_FIXTURE[decimal](0.1m))))
+            are_equal("[1.5,2]", Json.write(Json.to_json([1.5m, 2.0m])))
+        si
+
+        @Test()
         to_json__given_an_object__reads_its_properties() is
             are_equal(
                 "{{\"x\":3,\"y\":4}}",
@@ -349,6 +356,22 @@ namespace Tests is
             are_equal(7, cast int(Json.from_json(Json.of(7), typeof int)!))
             are_equal(1.5, cast double(Json.from_json(Json.of(1.5), typeof double)!))
             are_equal("hi", cast string(Json.from_json(Json.of("hi"), typeof string)!))
+        si
+
+        @Test()
+        from_json__reads_a_decimal() is
+            are_equal(-12.75m, cast decimal(Json.from_json(Json.parse("-12.75"), typeof decimal)!))
+            are_equal(0.1m, (cast HOLDER_DTO_FIXTURE[decimal](Json.from_json(Json.parse("{{\"value\":0.1}}"), typeof HOLDER_DTO_FIXTURE[decimal])!)).value!)
+            are_equal(2.0m, (cast decimal[](Json.from_json(Json.parse("[1.5,2]"), typeof System.Decimal[])!))[1])
+        si
+
+        @Test()
+        from_json__given_a_number_too_large_for_a_decimal__throws() is
+            try
+                Json.from_json(Json.parse("1e29"), typeof decimal)
+                fail("expected an exception")
+            catch e: Ghul.Exception
+            yrt
         si
 
         @Test()
