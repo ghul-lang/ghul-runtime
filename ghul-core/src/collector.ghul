@@ -168,7 +168,7 @@ namespace Ghul.Internal.Collector is
         _stack = _map_or_fail(1048576w)
         _stack_end = _stack + 1048576w
         _limit = word(32 << 20)
-        _growth = 512w
+        _growth = 1024w
         _main_thread = _this_thread()
 
         _finalizers = _new_table()
