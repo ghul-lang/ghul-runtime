@@ -94,7 +94,10 @@ namespace Ghul.Internal.Collector is
     _lowest: word
     _highest: word
 
+    // Runs of free blocks, a list for each length up to _LONGEST - 1, then one
+    // for all longer runs.
     _free_runs: word
+    _LONGEST: word => 255w
     _large: word           // the objects too large for a cell
 
     _mapped: word          // bytes taken from the system for blocks
@@ -165,6 +168,7 @@ namespace Ghul.Internal.Collector is
     start() is
         _slots = _map_or_fail(8192w)
         _class_of = _slots + 4096w
+        _free_runs = _slots + 6144w
         _regions = _map_or_fail(262144w)
         _stack = _map_or_fail(1048576w)
         _stack_end = _stack + 1048576w
@@ -533,15 +537,7 @@ namespace Ghul.Internal.Collector is
 
     // A run of `count` blocks, or 0 where there is no memory for one.
     _take_blocks(count: word) -> word is
-        let run mut = _free_runs
-
-        while run != 0w do
-            if read[word](run, _SPAN) >= count then
-                break
-            fi
-
-            run = read[word](run, _NEXT)
-        od
+        let run mut = _find_run(count)
 
         if run == 0w then
             run = _grow(count)
@@ -571,6 +567,41 @@ namespace Ghul.Internal.Collector is
 
         return run
     si
+
+    // The shortest free run of at least `count` blocks, or 0. A longer one is
+    // kept for what needs it.
+    _find_run(count: word) -> word is
+        let length mut = count
+
+        while length < _LONGEST do
+            let run = read[word](_free_runs + length * 8w, 0)
+
+            if run != 0w then
+                return run
+            fi
+
+            length = length + 1w
+        od
+
+        let run mut = read[word](_free_runs + _LONGEST * 8w, 0)
+        let found mut = 0w
+        let shortest mut = 0w
+
+        while run != 0w do
+            let span = read[word](run, _SPAN)
+
+            if span >= count /\ (found == 0w \/ span < shortest) then
+                found = run
+                shortest = span
+            fi
+
+            run = read[word](run, _NEXT)
+        od
+
+        return found
+    si
+
+    _run_list(span: word) -> word => _free_runs + (if span < _LONGEST then span else _LONGEST fi) * 8w
 
     // Gives back the blocks of a cell block or a large object.
     _release(block: word) is
@@ -625,13 +656,17 @@ namespace Ghul.Internal.Collector is
     _link_run(run: word, span: word) is
         write[word](run, _SPAN, span)
         write[word](run, _PREVIOUS, 0w)
-        write[word](run, _NEXT, _free_runs)
 
-        if _free_runs != 0w then
-            write[word](_free_runs, _PREVIOUS, run)
+        let list = _run_list(span)
+        let first = read[word](list, 0)
+
+        write[word](run, _NEXT, first)
+
+        if first != 0w then
+            write[word](first, _PREVIOUS, run)
         fi
 
-        _free_runs = run
+        write[word](list, 0, run)
 
         write[word](_entry_of(run), 0, run + 1w)
         write[word](_entry_of(run + (span - 1w) * _BLOCK), 0, run + 1w)
@@ -642,7 +677,7 @@ namespace Ghul.Internal.Collector is
         let next = read[word](run, _NEXT)
 
         if previous == 0w then
-            _free_runs = next
+            write[word](_run_list(read[word](run, _SPAN)), 0, next)
         else
             write[word](previous, _NEXT, next)
         fi
