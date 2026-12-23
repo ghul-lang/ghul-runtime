@@ -1,0 +1,1184 @@
+@@IF.llvm()
+
+// The garbage collector a native program is built with where its project
+// chooses `ghul`. A build that uses another collector leaves this out.
+//
+// It marks from the roots and sweeps, on one thread, and never moves an
+// object. The roots are the program's globals and the frames ghul-llvm adds
+// to its functions, so the machine stack is not scanned. An address inside an
+// object keeps the object.
+//
+// Memory is taken from the system in blocks of 64 KiB. A block holds cells of
+// one size, or is the first of the run of blocks one large object takes. It
+// starts with a header, then a byte for each cell that says whether the cell
+// is marked. Blocks are swept as their cells are needed.
+//
+// The compiler finds the functions here that a program calls by their names
+// and exact types, and gives them the names libghul and compiled code call.
+// Nothing `collect` reaches can allocate, and ghul-llvm refuses the build if
+// it can.
+namespace Ghul.Internal.Collector is
+    use Ghul.Interop.read
+    use Ghul.Interop.write
+
+    @extern("", "mmap")
+    _mmap(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word
+
+    @extern("", "munmap")
+    _munmap(address: word, length: word) -> int
+
+    @extern("", "getenv")
+    _getenv(name: word) -> word
+
+    @extern("", "$ghul_root_table")
+    _root_table() -> word
+
+    @extern("", "$ghul_root_count")
+    _root_count() -> word
+
+    @extern("", "$ghul_root_frame")
+    _root_frame() -> word
+
+    // Calls the finalizer at the first address on the object at the second.
+    @extern("", "$ghul_run_finalizer")
+    _run_finalizer(finalizer: word, object: word)
+
+    // Reports that there is no more memory, and ends the program.
+    @extern("", "$libghul_out_of_memory")
+    _out_of_memory()
+
+    // Starts the runtime if foreign code called in before the program began.
+    @extern("", "$libghul_start")
+    _start_runtime()
+
+    // Reports a call from a thread foreign code started, and ends the program.
+    @extern("", "$libghul_refuse_foreign_thread")
+    _refuse_foreign_thread()
+
+    @extern("", "pthread_self")
+    _this_thread() -> word
+
+    _BLOCK: word => 65536w
+
+    // A block's header, as offsets from its start. A free run has the
+    // addresses of its neighbors in the list of free runs, and its length.
+    _SIZE: int => 0        // of a cell, in bytes
+    _CELLS: int => 8       // how many it has
+    _PREVIOUS: int => 8    // free runs only
+    _NEXT: int => 16       // the next block in the same list
+    _INVERSE: int => 24    // 2^32 divided by the cell size, rounded up
+    _FIRST: int => 32      // where the first cell is
+    _SPAN: int => 40       // how many blocks it covers
+    _ATOMIC: int => 48     // 1 where no cell holds a reference
+    _MARKED: int => 56     // how many cells the last mark found
+    _MARKS: int => 64      // a byte for each cell
+
+    // What is kept for each cell size, once for cells that can hold
+    // references and once for cells that can't.
+    _FREE: int => 0        // the first free cell, linked through their first words
+    _SWEPT: int => 8       // blocks swept since the last mark
+    _UNSWEPT: int => 16    // blocks that still carry its marks
+    _HELD: int => 24       // free cells, where every allocation takes the slow path
+    _SLOT_BYTES: int => 32
+
+    _CLASSES: int => 42
+    _LARGEST_CELL: word => 32720w
+
+    _slots: word
+    _class_of: word        // a byte for each 16 bytes of size, up to the largest cell
+
+    // Which block an address is in: by its top bits, a table for each 4 GiB,
+    // then a word for each block. The word is 0, the address of the header the
+    // block belongs to, or the address of a free run with its low bit set.
+    _regions: word
+    _lowest: word
+    _highest: word
+
+    _free_runs: word
+    _large: word           // the objects too large for a cell
+
+    _mapped: word          // bytes taken from the system for blocks
+    _in_use: word          // bytes in blocks that are not in a free run
+    _allocated: word       // of those, since the last collection
+    _limit: word           // how many before the next
+    _live: word            // bytes the last mark found
+    _growth: word          // how far past what is live to let the heap grow, in 1024ths
+
+    // A collection C code would have started, had its own references been
+    // recorded. The program's next allocation runs it.
+    _is_due: bool
+
+    _holds: int
+
+    // With COLLECT_EVERY=n in the environment, a program collects at every
+    // nth allocation and overwrites what it frees.
+    _every: int
+    _countdown: int
+
+    _stack: word
+    _stack_top: word
+    _stack_end: word
+
+    _main_thread: word
+
+    // Tables of two words a row: see _add_row.
+    _finalizers: word      // an object, and its finalizer
+    _ready: word           // the same, for those to be run
+    _kept: word            // memory C keeps without the frames showing it
+    _next_ready: word
+    _is_finalizing: bool
+
+    _map(bytes: word) -> word is
+        // Readable and writable, private, anonymous, and not reserved.
+        let result = _mmap(0w, bytes, 3, 0x4022, -1, 0L)
+
+        return if result == -1w then 0w else result fi
+    si
+
+    _map_or_fail(bytes: word) -> word is
+        let result = _map(bytes)
+
+        if result == 0w then
+            _out_of_memory()
+        fi
+
+        return result
+    si
+
+    // From 16 bytes to 8 KiB in steps of an eighth to a quarter, then the
+    // sizes that fit a block 7, 6, 5, 4, 3 and 2 times.
+    _size_of_class(c: int) -> int =>
+        if c < 16 then (c + 1) * 16
+        elif c < 20 then 256 + (c - 15) * 64
+        elif c < 24 then 512 + (c - 19) * 128
+        elif c < 28 then 1024 + (c - 23) * 256
+        elif c < 32 then 2048 + (c - 27) * 512
+        elif c < 36 then 4096 + (c - 31) * 1024
+        elif c == 36 then 9344
+        elif c == 37 then 10896
+        elif c == 38 then 13088
+        elif c == 39 then 16352
+        elif c == 40 then 21808
+        else 32720 fi
+
+    /// Prepares the collector. Called once, before anything is allocated.
+    start() is
+        _slots = _map_or_fail(8192w)
+        _class_of = _slots + 4096w
+        _regions = _map_or_fail(262144w)
+        _stack = _map_or_fail(1048576w)
+        _stack_end = _stack + 1048576w
+        _limit = word(32 << 20)
+        _growth = 1024w
+        _main_thread = _this_thread()
+
+        _finalizers = _new_table()
+        _ready = _new_table()
+        _kept = _new_table()
+
+        let c mut = 0
+        let units mut = 0
+
+        while units <= 2045 do
+            if units * 16 > _size_of_class(c) then
+                c = c + 1
+            fi
+
+            write[ubyte](_class_of, units, ubyte(c))
+            units = units + 1
+        od
+
+        _every = _read_every()
+        _countdown = _every
+    si
+
+    // COLLECT_EVERY's value, or 0. Its name is spelled out in memory of the
+    // collector's own, since text would be an object.
+    _read_every() -> int is
+        let name = _stack
+
+        write[long](name, 0, 0x5F5443454C4C4F43L)   // "COLLECT_"
+        write[long](name, 8, 0x5952455645L)         // "EVERY"
+
+        let text = _getenv(name)
+        let result mut = 0
+
+        if text != 0w then
+            let i mut = 0
+
+            while i < 9 do
+                let digit = int(read[ubyte](text, i)) - 48
+
+                if digit < 0 \/ digit > 9 then
+                    return result
+                fi
+
+                result = result * 10 + digit
+                i = i + 1
+            od
+        fi
+
+        return result
+    si
+
+    // --- Allocation ------------------------------------------------------
+
+    /// A new object of `size` bytes that can hold references. Its contents
+    /// are whatever was there before.
+    allocate(size: word) -> word is
+        if size <= _LARGEST_CELL then
+            let c = int(read[ubyte](_class_of, int((size + 15w) >> 4)))
+            let slot = _slots + word(c * 64)
+            let cell = read[word](slot, _FREE)
+
+            if cell != 0w then
+                write[word](slot, _FREE, read[word](cell, 0))
+                return cell
+            fi
+
+            return _refill(slot, c, 0w, true)
+        fi
+
+        return _allocate_large(size, 0w, true)
+    si
+
+    /// The same, for an object that never holds a reference.
+    allocate_atomic(size: word) -> word is
+        if size <= _LARGEST_CELL then
+            let c = int(read[ubyte](_class_of, int((size + 15w) >> 4)))
+            let slot = _slots + word(c * 64 + _SLOT_BYTES)
+            let cell = read[word](slot, _FREE)
+
+            if cell != 0w then
+                write[word](slot, _FREE, read[word](cell, 0))
+                return cell
+            fi
+
+            return _refill(slot, c, 1w, true)
+        fi
+
+        return _allocate_large(size, 1w, true)
+    si
+
+    // An allocation that never collects, or 0 where there is no memory.
+    _allocate_for_c(size: word, atomic: word) -> word is
+        if size > _LARGEST_CELL then
+            return _allocate_large(size, atomic, false)
+        fi
+
+        let c = int(read[ubyte](_class_of, int((size + 15w) >> 4)))
+
+        return _refill(_slots + word(c * 64) + atomic * word(_SLOT_BYTES), c, atomic, false)
+    si
+
+    /// Memory for C code, zeroed, that can hold references. It never
+    /// collects, since the references C code holds are not recorded.
+    allocate_for_c(size: word) -> word is
+        let result = _allocate_for_c(size, 0w)
+
+        if result != 0w then
+            _fill(result, ((size + 7w) >> 3) << 3, 0L)
+        fi
+
+        return result
+    si
+
+    /// The same, not zeroed, for memory that never holds a reference.
+    allocate_atomic_for_c(size: word) -> word => _allocate_for_c(size, 1w)
+
+    /// Memory for C code that is kept until `free` is called on it.
+    allocate_kept(size: word) -> word is
+        let result = allocate_for_c(size)
+
+        if result != 0w then
+            _kept = _add_row(_kept, result, 0w)
+        fi
+
+        return result
+    si
+
+    /// Resizes memory C code was given. The old memory is reclaimed later.
+    reallocate(memory: word, size: word) -> word is
+        if memory == 0w then
+            return allocate_for_c(size)
+        fi
+
+        let block = _block_of(memory)
+        let old = read[word](block, _SIZE)
+
+        if size <= old /\ size * 2w >= old then
+            return memory
+        fi
+
+        let atomic = read[word](block, _ATOMIC)
+        let result = _allocate_for_c(size, atomic)
+
+        if result != 0w then
+            let copied = if size < old then size else old fi
+
+            _copy(memory, result, copied)
+
+            if atomic == 0w then
+                let from = ((copied + 7w) >> 3) << 3
+
+                _fill(result + from, (((size + 7w) >> 3) << 3) - from, 0L)
+            fi
+        fi
+
+        return result
+    si
+
+    /// Lets go of memory C code was given.
+    free(memory: word) is
+        let count = read[word](_kept, 0)
+        let i mut = 0w
+
+        while i < count do
+            let row = _row(_kept, i)
+
+            if read[word](row, 0) == memory then
+                let last = _row(_kept, count - 1w)
+
+                write[word](row, 0, read[word](last, 0))
+                write[word](_kept, 0, count - 1w)
+                return
+            fi
+
+            i = i + 1w
+        od
+    si
+
+    /// A copy of `object`, of the same size and kind.
+    clone(object: word) -> word is
+        let block = _block_of(object)
+        let size = read[word](block, _SIZE)
+        let copy = if read[word](block, _ATOMIC) == 0w then allocate(size) else allocate_atomic(size) fi
+
+        _copy(object, copy, size)
+
+        return copy
+    si
+
+    // The next free cell, from a block not yet swept or a new one.
+    _refill(slot: word, c: int, atomic: word, can_collect: bool) -> word is
+        if can_collect then
+            if _every != 0 then
+                _countdown = _countdown - 1
+
+                if _countdown <= 0 then
+                    _countdown = _every
+                    _is_due = true
+                fi
+            fi
+
+            if _is_due then
+                _collect_and_finalize()
+            fi
+        elif _allocated > _limit then
+            _make_due()
+        fi
+
+        // Once a collection is due, the cells C code leaves are kept from the
+        // program, so that its next allocation comes here.
+        let list = if _every != 0 \/ (_is_due /\ !can_collect) then _HELD else _FREE fi
+        let has_collected mut = false
+
+        do
+            let cell = read[word](slot, list)
+
+            if cell != 0w then
+                write[word](slot, list, read[word](cell, 0))
+                return cell
+            fi
+
+            let block = read[word](slot, _UNSWEPT)
+
+            if block != 0w then
+                write[word](slot, _UNSWEPT, read[word](block, _NEXT))
+                _sweep(slot, block, list)
+                continue
+            fi
+
+            if can_collect /\ !has_collected /\ _allocated > _limit then
+                has_collected = true
+                _collect_and_finalize()
+                continue
+            fi
+
+            let fresh = _take_blocks(1w)
+
+            if fresh != 0w then
+                let size = word(_size_of_class(c))
+                let cells = (_BLOCK - word(_MARKS) - 16w) / (size + 1w)
+
+                _start_block(fresh, size, cells, (word(_MARKS) + cells + 15w) / 16w * 16w, 1w, atomic)
+                _sweep(slot, fresh, list)
+                continue
+            fi
+
+            if !can_collect then
+                return 0w
+            fi
+
+            if has_collected then
+                _out_of_memory()
+            fi
+
+            has_collected = true
+            _collect_and_finalize()
+        od
+
+        return 0w
+    si
+
+    // Has the program's next allocation collect, by leaving it no free cells.
+    // The collection finds them again.
+    _make_due() is
+        if _is_due then
+            return
+        fi
+
+        _is_due = true
+
+        let slot mut = _slots
+        let end = _slots + word(_CLASSES * 64)
+
+        while slot < end do
+            write[word](slot, _FREE, 0w)
+            slot = slot + word(_SLOT_BYTES)
+        od
+    si
+
+    _allocate_large(size: word, atomic: word, can_collect: bool) -> word is
+        // Sizes this large are a mistake or an attack, and overflow below.
+        if size < 0w \/ size > word(1L << 46) then
+            if can_collect then
+                _out_of_memory()
+            fi
+
+            return 0w
+        fi
+
+        let has_collected mut = false
+
+        if can_collect then
+            if _every != 0 then
+                _countdown = _countdown - 1
+
+                if _countdown <= 0 then
+                    _countdown = _every
+                    _is_due = true
+                fi
+            fi
+
+            if _is_due \/ _allocated > _limit then
+                has_collected = true
+                _collect_and_finalize()
+            fi
+        elif _allocated > _limit then
+            _make_due()
+        fi
+
+        let count = (size + 80w + _BLOCK - 1w) >> 16
+
+        do
+            let block = _take_blocks(count)
+
+            if block != 0w then
+                _start_block(block, (size + 15w) / 16w * 16w, 1w, 80w, count, atomic)
+                write[word](block, _NEXT, _large)
+                _large = block
+
+                return block + 80w
+            fi
+
+            if !can_collect then
+                return 0w
+            fi
+
+            if has_collected then
+                _out_of_memory()
+            fi
+
+            has_collected = true
+            _collect_and_finalize()
+        od
+
+        return 0w
+    si
+
+    _start_block(block: word, size: word, cells: word, first: word, span: word, atomic: word) is
+        write[word](block, _SIZE, size)
+        write[word](block, _CELLS, cells)
+        write[long](block, _INVERSE, ((1L << 32) + long(size) - 1L) / long(size))
+        write[word](block, _FIRST, first)
+        write[word](block, _SPAN, span)
+        write[word](block, _ATOMIC, atomic)
+        write[word](block, _MARKED, 0w)
+        _fill(block + word(_MARKS), first - word(_MARKS), 0L)
+    si
+
+    // --- Blocks ----------------------------------------------------------
+
+    // Where the word for the block at `address` is, or 0 where nothing near
+    // it was ever a block.
+    _entry_of(address: word) -> word is
+        let region = read[word](_regions + (address >> 32) * 8w, 0)
+
+        return if region == 0w then 0w else region + ((address >> 16) & 65535w) * 8w fi
+    si
+
+    // The header of the block an object the collector gave out is in.
+    _block_of(object: word) -> word => read[word](_entry_of(object), 0)
+
+    // A run of `count` blocks, or 0 where there is no memory for one.
+    _take_blocks(count: word) -> word is
+        let run mut = _free_runs
+
+        while run != 0w do
+            if read[word](run, _SPAN) >= count then
+                break
+            fi
+
+            run = read[word](run, _NEXT)
+        od
+
+        if run == 0w then
+            run = _grow(count)
+
+            if run == 0w then
+                return 0w
+            fi
+        fi
+
+        let span = read[word](run, _SPAN)
+
+        _unlink_run(run)
+
+        if span > count then
+            _link_run(run + count * _BLOCK, span - count)
+        fi
+
+        let i mut = 0w
+
+        while i < count do
+            write[word](_entry_of(run + i * _BLOCK), 0, run)
+            i = i + 1w
+        od
+
+        _allocated = _allocated + count * _BLOCK
+        _in_use = _in_use + count * _BLOCK
+
+        return run
+    si
+
+    // Gives back the blocks of a cell block or a large object.
+    _release(block: word) is
+        let span mut = read[word](block, _SPAN)
+        let start mut = block
+
+        _in_use = _in_use - span * _BLOCK
+
+        if _every != 0 then
+            _fill(block, span * _BLOCK, _FREED)
+        fi
+
+        let i mut = 0w
+
+        while i < span do
+            write[word](_entry_of(block + i * _BLOCK), 0, 0w)
+            i = i + 1w
+        od
+
+        // Joined to the free runs on either side.
+        let after = _free_run_at(block + span * _BLOCK)
+
+        if after != 0w then
+            span = span + read[word](after, _SPAN)
+            _unlink_run(after)
+        fi
+
+        let before = _free_run_at(block - _BLOCK)
+
+        if before != 0w then
+            span = span + read[word](before, _SPAN)
+            start = before
+            _unlink_run(before)
+        fi
+
+        _link_run(start, span)
+    si
+
+    // The free run the block at `address` is an end of, or 0.
+    _free_run_at(address: word) -> word is
+        let entry = _entry_of(address)
+
+        if entry == 0w then
+            return 0w
+        fi
+
+        let owner = read[word](entry, 0)
+
+        return if (owner & 1w) == 1w then owner - 1w else 0w fi
+    si
+
+    _link_run(run: word, span: word) is
+        write[word](run, _SPAN, span)
+        write[word](run, _PREVIOUS, 0w)
+        write[word](run, _NEXT, _free_runs)
+
+        if _free_runs != 0w then
+            write[word](_free_runs, _PREVIOUS, run)
+        fi
+
+        _free_runs = run
+
+        write[word](_entry_of(run), 0, run + 1w)
+        write[word](_entry_of(run + (span - 1w) * _BLOCK), 0, run + 1w)
+    si
+
+    _unlink_run(run: word) is
+        let previous = read[word](run, _PREVIOUS)
+        let next = read[word](run, _NEXT)
+
+        if previous == 0w then
+            _free_runs = next
+        else
+            write[word](previous, _NEXT, next)
+        fi
+
+        if next != 0w then
+            write[word](next, _PREVIOUS, previous)
+        fi
+
+        write[word](_entry_of(run), 0, 0w)
+        write[word](_entry_of(run + (read[word](run, _SPAN) - 1w) * _BLOCK), 0, 0w)
+    si
+
+    // Takes memory for at least `count` blocks from the system, as one free
+    // run. More is taken at once as the heap grows.
+    _grow(count: word) -> word is
+        let bytes mut = _mapped >> 3
+
+        if bytes < 1048576w then
+            bytes = 1048576w
+        elif bytes > 67108864w then
+            bytes = 67108864w
+        fi
+
+        if bytes < (count + 1w) * _BLOCK then
+            bytes = (count + 1w) * _BLOCK
+        fi
+
+        let mapped mut = _map(bytes)
+
+        if mapped == 0w then
+            bytes = (count + 1w) * _BLOCK
+            mapped = _map(bytes)
+
+            if mapped == 0w then
+                return 0w
+            fi
+        fi
+
+        let start = ((mapped + _BLOCK - 1w) >> 16) << 16
+        let span = (mapped + bytes - start) >> 16
+        let end = start + span * _BLOCK
+        let region mut = start >> 32
+
+        while region <= (end - 1w) >> 32 do
+            if read[word](_regions + region * 8w, 0) == 0w then
+                write[word](_regions + region * 8w, 0, _map_or_fail(524288w))
+            fi
+
+            region = region + 1w
+        od
+
+        if _lowest == 0w \/ start < _lowest then
+            _lowest = start
+        fi
+
+        if end > _highest then
+            _highest = end
+        fi
+
+        _mapped = _mapped + span * _BLOCK
+        _link_run(start, span)
+
+        return start
+    si
+
+    // --- Marking and sweeping --------------------------------------------
+
+    _FREED: long => 0x5D5D5D5D5D5D5D5DL
+
+    _fill(from: word, bytes: word, value: long) is
+        let at mut = from
+        let end = from + bytes
+
+        while at < end do
+            write[long](at, 0, value)
+            at = at + 8w
+        od
+    si
+
+    _copy(from: word, to: word, bytes: word) is
+        let i mut = 0w
+
+        while i < bytes do
+            write[long](to + i, 0, read[long](from + i, 0))
+            i = i + 8w
+        od
+    si
+
+    // Adds the unmarked cells of `block` to `list`, and clears its marks.
+    _sweep(slot: word, block: word, list: int) is
+        let size = read[word](block, _SIZE)
+        let cells = read[word](block, _CELLS)
+        let free mut = read[word](slot, list)
+        let i mut = cells - 1w
+        let cell mut = block + read[word](block, _FIRST) + size * i
+
+        while i >= 0w do
+            if read[ubyte](block + i, _MARKS) == 0ub then
+                if _every != 0 then
+                    _fill(cell, size, _FREED)
+                fi
+
+                write[word](cell, 0, free)
+                free = cell
+            else
+                write[ubyte](block + i, _MARKS, 0ub)
+            fi
+
+            cell = cell - size
+            i = i - 1w
+        od
+
+        write[word](slot, list, free)
+        write[word](block, _MARKED, 0w)
+        write[word](block, _NEXT, read[word](slot, _SWEPT))
+        write[word](slot, _SWEPT, block)
+    si
+
+    // Which cell of `block` is `offset` bytes past its first. Written without
+    // a division, which could throw, and an exception is allocated.
+    _cell_at(block: word, offset: word) -> word =>
+        if read[word](block, _SPAN) > 1w then 0w
+        else word((long(offset) * read[long](block, _INVERSE)) >> 32) fi
+
+    // Marks the object `address` is in, if it is in one, and keeps it to be
+    // scanned.
+    _mark(address: word) is
+        if address < _lowest \/ address >= _highest then
+            return
+        fi
+
+        let entry = _entry_of(address)
+
+        if entry == 0w then
+            return
+        fi
+
+        let block = read[word](entry, 0)
+
+        if block == 0w \/ (block & 1w) == 1w then
+            return
+        fi
+
+        let offset = address - block - read[word](block, _FIRST)
+
+        if offset < 0w then
+            return
+        fi
+
+        let index = _cell_at(block, offset)
+
+        if index >= read[word](block, _CELLS) then
+            return
+        fi
+
+        if read[ubyte](block + index, _MARKS) != 0ub then
+            return
+        fi
+
+        let size = read[word](block, _SIZE)
+
+        write[ubyte](block + index, _MARKS, 1ub)
+        write[word](block, _MARKED, read[word](block, _MARKED) + 1w)
+        _live = _live + size
+
+        if read[word](block, _ATOMIC) == 0w then
+            if _stack_top == _stack_end then
+                _grow_stack()
+            fi
+
+            write[word](_stack_top, 0, block + read[word](block, _FIRST) + index * size)
+            write[word](_stack_top, 8, size)
+            _stack_top = _stack_top + 16w
+        fi
+    si
+
+    _grow_stack() is
+        let bytes = _stack_end - _stack
+        let larger = _map_or_fail(bytes * 2w)
+
+        _copy(_stack, larger, bytes)
+        _munmap(_stack, bytes)
+
+        _stack = larger
+        _stack_top = larger + bytes
+        _stack_end = larger + bytes * 2w
+    si
+
+    _mark_words(from: word, count: word) is
+        let at mut = from
+        let end = from + count * 8w
+
+        while at < end do
+            _mark(read[word](at, 0))
+            at = at + 8w
+        od
+    si
+
+    // Scans every object marked and not yet scanned.
+    _drain() is
+        while _stack_top != _stack do
+            _stack_top = _stack_top - 16w
+
+            _mark_words(read[word](_stack_top, 0), read[word](_stack_top, 8) >> 3)
+        od
+    si
+
+    _is_marked(object: word) -> bool is
+        let block = _block_of(object)
+        let offset = object - block - read[word](block, _FIRST)
+
+        return read[ubyte](block + _cell_at(block, offset), _MARKS) != 0ub
+    si
+
+    _mark_roots() is
+        let table = _root_table()
+        let globals = _root_count()
+        let i mut = 0w
+
+        while i < globals do
+            _mark_words(read[word](table + i * 16w, 0), read[word](table + i * 16w, 8))
+            _drain()
+            i = i + 1w
+        od
+
+        let frame mut = _root_frame()
+
+        while frame != 0w do
+            _mark_words(frame + 16w, read[word](frame, 8))
+            _drain()
+            frame = read[word](frame, 0)
+        od
+
+        _mark_rows(_kept, 0w)
+        _mark_rows(_ready, _next_ready)
+    si
+
+    _mark_rows(table: word, from: word) is
+        let count = read[word](table, 0)
+        let i mut = from
+
+        while i < count do
+            _mark(read[word](_row(table, i), 0))
+            _drain()
+            i = i + 1w
+        od
+    si
+
+    // Finds the objects whose finalizers can run. An object another one with
+    // a finalizer refers to waits until that one has gone, so a finalizer can
+    // use everything its object refers to. A reference from an object to
+    // itself doesn't count.
+    _find_ready() is
+        let count = read[word](_finalizers, 0)
+        let i mut = 0w
+
+        while i < count do
+            let object = read[word](_row(_finalizers, i), 0)
+
+            if !_is_marked(object) then
+                let size = read[word](_block_of(object), _SIZE)
+                let at mut = 0w
+
+                while at < size do
+                    let held = read[word](object + at, 0)
+
+                    if held < object \/ held >= object + size then
+                        _mark(held)
+                    fi
+
+                    at = at + 8w
+                od
+
+                _drain()
+            fi
+
+            i = i + 1w
+        od
+
+        let left mut = 0w
+
+        i = 0w
+
+        while i < count do
+            let row = _row(_finalizers, i)
+            let object = read[word](row, 0)
+            let finalizer = read[word](row, 8)
+
+            if _is_marked(object) then
+                let to = _row(_finalizers, left)
+
+                write[word](to, 0, object)
+                write[word](to, 8, finalizer)
+                left = left + 1w
+            else
+                _ready = _add_row(_ready, object, finalizer)
+            fi
+
+            i = i + 1w
+        od
+
+        write[word](_finalizers, 0, left)
+        _mark_rows(_ready, _next_ready)
+    si
+
+    /// Marks what the program can reach, and makes the rest free. Runs no
+    /// finalizers.
+    collect() is
+        _is_due = false
+        _live = 0w
+        _stack_top = _stack
+
+        let slot mut = _slots
+        let end = _slots + word(_CLASSES * 64)
+
+        // Blocks no allocation has needed since the last mark carry its marks.
+        while slot < end do
+            let block mut = read[word](slot, _UNSWEPT)
+
+            while block != 0w do
+                let next = read[word](block, _NEXT)
+
+                _fill(block + word(_MARKS), read[word](block, _FIRST) - word(_MARKS), 0L)
+                write[word](block, _MARKED, 0w)
+                write[word](block, _NEXT, read[word](slot, _SWEPT))
+                write[word](slot, _SWEPT, block)
+                block = next
+            od
+
+            slot = slot + word(_SLOT_BYTES)
+        od
+
+        _mark_roots()
+        _find_ready()
+
+        slot = _slots
+
+        while slot < end do
+            let block mut = read[word](slot, _SWEPT)
+
+            write[word](slot, _FREE, 0w)
+            write[word](slot, _HELD, 0w)
+            write[word](slot, _SWEPT, 0w)
+            write[word](slot, _UNSWEPT, 0w)
+
+            while block != 0w do
+                let next = read[word](block, _NEXT)
+
+                if read[word](block, _MARKED) == 0w then
+                    _release(block)
+                elif _every != 0 then
+                    // At once, so nothing freed can still be read.
+                    _sweep(slot, block, _HELD)
+                else
+                    write[word](block, _NEXT, read[word](slot, _UNSWEPT))
+                    write[word](slot, _UNSWEPT, block)
+                fi
+
+                block = next
+            od
+
+            slot = slot + word(_SLOT_BYTES)
+        od
+
+        let object mut = _large
+
+        _large = 0w
+
+        while object != 0w do
+            let next = read[word](object, _NEXT)
+
+            if read[word](object, _MARKED) == 0w then
+                _release(object)
+            else
+                write[word](object, _MARKED, 0w)
+                write[ubyte](object, _MARKS, 0ub)
+                write[word](object, _NEXT, _large)
+                _large = object
+            fi
+
+            object = next
+        od
+
+        _allocated = 0w
+
+        // Room for what is live and its growth, less what the heap already has.
+        let room = _live + (_live >> 10) * _growth + word(16 << 20) - _in_use
+        let least = word(4 << 20)
+
+        _limit = if room > least then room else least fi
+    si
+
+    // --- Finalizers --------------------------------------------------------
+
+    // A table has a count and a capacity, then its rows.
+    _new_table() -> word is
+        let table = _map_or_fail(_BLOCK)
+
+        write[word](table, 8, (_BLOCK >> 4) - 1w)
+
+        return table
+    si
+
+    _row(table: word, index: word) -> word => table + 16w + index * 16w
+
+    // Adds a row, and answers the table, which moves as it grows.
+    _add_row(table: word, first: word, second: word) -> word is
+        let count = read[word](table, 0)
+        let capacity = read[word](table, 8)
+        let result mut = table
+
+        if count == capacity then
+            let bytes = (capacity + 1w) * 16w
+
+            result = _map_or_fail(bytes * 2w)
+            _copy(table, result, bytes)
+            write[word](result, 8, (bytes >> 3) - 1w)
+            _munmap(table, bytes)
+        fi
+
+        write[word](_row(result, count), 0, first)
+        write[word](_row(result, count), 8, second)
+        write[word](result, 0, count + 1w)
+
+        return result
+    si
+
+    /// Has `finalizer`, a function's address, called on `object` once nothing
+    /// refers to it. It runs during a later allocation, on the program's one
+    /// thread. It does not run if the program ends first.
+    register_finalizer(object: word, finalizer: word) is
+        _finalizers = _add_row(_finalizers, object, finalizer)
+    si
+
+    _collect_and_finalize() is
+        if _holds > 0 then
+            _is_due = true
+            return
+        fi
+
+        collect()
+
+        // A finalizer that allocates can collect in turn. What that finds is
+        // run by the loop already running.
+        if _is_finalizing \/ read[word](_ready, 0) == 0w then
+            return
+        fi
+
+        _is_finalizing = true
+
+        try
+            while _next_ready < read[word](_ready, 0) do
+                let row = _row(_ready, _next_ready)
+                let object = read[word](row, 0)
+                let finalizer = read[word](row, 8)
+
+                _next_ready = _next_ready + 1w
+                _run_finalizer(finalizer, object)
+            od
+
+            write[word](_ready, 0, 0w)
+            _next_ready = 0w
+        finally
+            _is_finalizing = false
+        yrt
+    si
+
+    // --- What else a program and libghul ask -------------------------------
+
+    /// What libghul asks before it collects while the program is idle. The
+    /// answers have it do nothing: this collector can't stop part of the way.
+    bytes_since_collection() -> long => 0L
+
+    /// See `bytes_since_collection`.
+    try_collect(stop: word) -> bool => true
+
+    /// There are no other threads to start.
+    start_markers() is si
+
+    /// There are no threads to stop for a fork.
+    before_fork() is si
+
+    /// See `before_fork`.
+    after_fork() is si
+
+    /// Until `release`, nothing is collected. libghul makes the exception for
+    /// a read through null between the two, while the functions that led to
+    /// the read hold references they had no reason to record.
+    hold() is
+        _holds = _holds + 1
+    si
+
+    /// See `hold`.
+    release() is
+        _holds = _holds - 1
+    si
+
+    /// The bytes the program holds: what is reachable where a collection is
+    /// asked for first, and otherwise the size of the blocks in use.
+    heap_bytes(force_full_collection: bool) -> double is
+        if force_full_collection then
+            _collect_and_finalize()
+
+            return double(long(_live))
+        fi
+
+        return double(long(_in_use))
+    si
+
+    /// See `Ghul.GC.set_free_space_divisor`.
+    set_free_space_divisor(divisor: int) is
+        if divisor > 0 then
+            _growth = word(1024 / divisor)
+        fi
+    si
+
+    /// A program with this collector runs on one thread.
+    start_thread(action: word, stack_size: long) -> word =>
+        throw Ghul.NotSupportedException("a program built with the ghul collector can't start a thread")
+
+    /// Nothing can be waited for, since no thread was started.
+    join_thread(thread: word) is si
+
+    /// Called as foreign code calls into the program.
+    enter_from_foreign() -> int is
+        // Where C has the main function, nothing has started the runtime. It
+        // starts once.
+        _start_runtime()
+
+        if _this_thread() != _main_thread then
+            _refuse_foreign_thread()
+        fi
+
+        return 0
+    si
+
+    /// Called as the program returns to it.
+    leave_to_foreign(entered: int) is si
+si
