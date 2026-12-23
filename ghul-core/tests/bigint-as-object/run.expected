@@ -1,0 +1,6 @@
+small true false true
+large true false false
+other types false false false
+hash true true
+map 2 second fourth false
+set true false true false 2

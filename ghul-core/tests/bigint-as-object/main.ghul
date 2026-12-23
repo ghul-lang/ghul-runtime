@@ -1,0 +1,28 @@
+use default
+
+// Two bigints with the same value are equal when they are held as objects, as
+// other scalars are, and an object map or set treats them as one key.
+entry() is
+    let large = 123456789012345678901234567890n
+
+    let a: object = 5n
+    let b: object = 5n
+    let c: object = 6n
+    let x: object = large
+    let y: object = large - 1n + 1n
+
+    write_line("small {a =~ b} {a =~ c} {a =~ a}")
+    write_line("large {x =~ y} {x =~ a} {a =~ x}")
+    write_line("other types {a =~ cast object(5)} {a =~ cast object("5")} {a.equals(null)}")
+    write_line("hash {a.get_hash_code() == b.get_hash_code()} {x.get_hash_code() == y.get_hash_code()}")
+
+    let names = MAP[object, string]()
+    names[a] = "first"
+    names[b] = "second"
+    names[x] = "third"
+    names[y] = "fourth"
+    write_line("map {names.count} {names[b]} {names[y]} {names.contains_key(c)}")
+
+    let seen = SET[object]()
+    write_line("set {seen.add(a)} {seen.add(b)} {seen.add(x)} {seen.add(y)} {seen.count}")
+si

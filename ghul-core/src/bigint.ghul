@@ -154,6 +154,13 @@ namespace Ghul is
         get_hash_code() -> int =>
             if _bigint_is_small(self) then cast int(_bigint_small(self) ^ (_bigint_small(self) >> 32)) else _hash(self) fi
 
+        /// Whether `other` is a bigint with the same value, as .NET's `Equals`
+        /// has it, so a bigint held as `object` compares by value.
+        ///
+        /// - other: the object to compare with
+        equals(other: object?) -> bool pure =>
+            if isa bigint(other) then _same(self, other) else false fi
+
         /// The integer `text` writes in decimal, with optional surrounding
         /// white space and a leading sign.
         ///
