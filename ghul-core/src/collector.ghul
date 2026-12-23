@@ -1118,6 +1118,12 @@ namespace Ghul.Internal.Collector is
     /// There are no other threads to start.
     start_markers() is si
 
+    /// There are no threads to stop for a fork.
+    before_fork() is si
+
+    /// See `before_fork`.
+    after_fork() is si
+
     /// Until `release`, nothing is collected. libghul makes the exception for
     /// a read through null between the two, while the functions that led to
     /// the read hold references they had no reason to record.
