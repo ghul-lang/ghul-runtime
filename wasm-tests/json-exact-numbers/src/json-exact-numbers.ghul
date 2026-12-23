@@ -1,0 +1,70 @@
+// Which variant a number arrives as, what each helper reads from it, and
+// the text it is written back as.
+
+use default
+
+// A union's own cases, as a caller lists them.
+kind(value: Json.Value) -> string =>
+    case value
+    when n: Json.Value.NUMBER then "NUMBER"
+    when e: Json.Value.EXACT_NUMBER then "EXACT_NUMBER"
+    else "other"
+    esac
+
+show(text: string) is
+    let value = Json.parse(text)
+
+    write_line(
+        "{text}: {kind(value)} written {Json.write(value)} number {Json.as_number(value)} long {Json.as_long(value)} ulong {Json.as_ulong(value)} bigint {Json.as_bigint(value)}"
+    )
+si
+
+refuse(text: string) is
+    try
+        write_line("not refused: {Json.write(Json.Value.EXACT_NUMBER(text))}")
+    catch e: Ghul.ArgumentException
+        write_line(e.message)
+    yrt
+si
+
+// Each is held by a double.
+for text in [
+    "0", "-0", "7", "-1.5", "0.1", "1.50", "100", "1e3", "6.02e23", "1e23", "5e-324",
+    "9007199254740992", "9007199254740994", "9223372036854775808", "18446744073709551616", "100000000000000000000",
+    "1000000000000000000000", "0.30000000000000004", "1.7976931348623157e308"
+] do
+    show(text)
+od
+
+// Each is changed by one.
+for text in [
+    "9007199254740993", "-9007199254740993", "9007199254740993.0", "9007199254740993e2",
+    "9223372036854775807", "-9223372036854775809", "18446744073709551615", "18446744073709551617",
+    "9223372036854776000", "1180591620717411303424", "123456789012345678901234567890",
+    "0.12345678901234567890", "9007199254740993.5", "1e-400"
+] do
+    show(text)
+od
+
+// Working these out in full would take a gigabyte.
+write_line("{kind(Json.parse("1e999999999"))} {Json.as_bigint(Json.parse("1e999999999"))?}")
+write_line("{kind(Json.parse("1e99999999999999999999"))} {Json.as_bigint(Json.parse("1e99999999999999999999"))?}")
+write_line("{kind(Json.parse("1e-99999999999999999999"))} {Json.as_bigint(Json.parse("1e-99999999999999999999"))?}")
+
+// A value made in code.
+write_line(Json.write(Json.of(long.max_value)))
+write_line(Json.write(Json.of(ulong.max_value)))
+write_line(Json.write(Json.of(-123456789012345678901234567890n)))
+write_line(Json.write(Json.of(5L)))
+write_line("{kind(Json.of(5L))} {kind(Json.of(long.max_value))} {kind(Json.of(long.min_value))}")
+
+for text in ["", "-", "01", "1.", ".5", "1e", "1e+", "+1", "NaN", "1 ", "1,2", "\"1\""] do
+    refuse(text)
+od
+
+// What isn't a number.
+write_line("{Json.as_long(Json.of("5"))?} {Json.as_number(Json.of(true))?} {Json.as_bigint(Json.parse("null"))?}")
+
+// The text System.Text.Json writes for the ends of long and ulong.
+let theirs = "[9223372036854775807,-9223372036854775808,18446744073709551615,9007199254740993]"
+write_line("{Json.write(Json.parse(theirs)) =~ theirs}")

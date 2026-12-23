@@ -1,0 +1,264 @@
+namespace Json is
+    use Ghul.Pipes
+    use Text.StringBuilder
+
+    // Decides which of the two number variants holds a number, and reads
+    // either exactly. A NUMBER stands for the value of the text `write`
+    // gives it, so a number is an EXACT_NUMBER only where that text would
+    // have another value.
+    class _NUMBERS is
+        // Every whole number up to this, 2^53, is exactly a `double`.
+        _MOST_EXACT: long static => 9007199254740992L
+
+        // Any number of this many significant digits comes back unchanged
+        // from a `double`, so long as its exponent is moderate.
+        _SAFE_DIGITS: int static => 15
+
+        // The longest whole number that is worked out from an exponent:
+        // `1e999999999` is ten characters of text and a gigabyte of digits.
+        _MOST_DIGITS: int static => 10000
+
+        of(value: long) -> Value static =>
+            if value >= -_MOST_EXACT /\ value <= _MOST_EXACT then
+                Value.NUMBER(double(value))
+            else
+                of_text(value.to_string())
+            fi
+
+        of(value: ulong) -> Value static =>
+            if value <= ulong(_MOST_EXACT) then
+                Value.NUMBER(double(value))
+            else
+                of_text(value.to_string())
+            fi
+
+        of(value: bigint) -> Value static => of_text(value.to_string())
+
+        @IF.dotnet()
+        of(value: decimal) -> Value static =>
+            of_text(value.to_string(Text.Locale.invariant))
+
+        // The number `text` holds, which is a valid JSON number.
+        of_text(text: string) -> Value static is
+            if text.length <= _SAFE_DIGITS /\ !_has_exponent(text) then
+                return Value.NUMBER(double.parse(text))
+            fi
+
+            let nearest = double.parse(text)
+
+            if double.is_finite(nearest) /\ _DIGITS(text) =~ _DIGITS(text_of(nearest)) then
+                return Value.NUMBER(nearest)
+            fi
+
+            return Value.EXACT_NUMBER(text)
+        si
+
+        // A finite `double` as JSON text. A whole number below 10^21 is
+        // written out in full, and so is exact; anything else is written in
+        // double's own round-trip format.
+        text_of(value: double) -> string static =>
+            if value != Ghul.Math.floor(value) \/ Ghul.Math.abs(value) >= 1.0e21 then
+                value.to_string()
+            elif Ghul.Math.abs(value) < 1.0e15 then
+                long(value).to_string()
+            else
+                bigint(value).to_string()
+            fi
+
+        // The whole number `value` holds, or null where it holds none. A
+        // fraction is dropped where `is_truncated`, and otherwise gives null.
+        whole(value: Value, is_truncated: bool) -> bigint? static is
+            if let n: Value.NUMBER = value /\ Ghul.Math.abs(n.value) <= double(_MOST_EXACT) then
+                let whole = long(n.value)
+
+                return if is_truncated \/ double(whole) == n.value then bigint(whole) else null fi
+            fi
+
+            let text = _text(value)
+
+            if !text? then
+                return null
+            fi
+
+            let digits = _DIGITS(text)
+
+            if (digits.exponent < 0 /\ !is_truncated) \/ digits.length + digits.exponent > _MOST_DIGITS then
+                return null
+            fi
+
+            return digits.whole
+        si
+
+        @IF.dotnet()
+        as_decimal(value: Value) -> decimal? static is
+            let text = _text(value)
+
+            if !text? then
+                return null
+            fi
+
+            try
+                return decimal.parse(
+                    text,
+                    Text.NumberStyles.FLOAT,
+                    Text.Locale.invariant
+                )
+            catch e: Ghul.OverflowException
+                return null
+            yrt
+        si
+
+        // Whether `text` is a number as JSON's grammar has it.
+        is_number(text: string) -> bool static is
+            let at mut = if text.length > 0 /\ text[0] == '-' then 1 else 0 fi
+            let start = at
+
+            at = _skip_digits(text, at)
+
+            if at == start \/ (text[start] == '0' /\ at > start + 1) then
+                return false
+            fi
+
+            if at < text.length /\ text[at] == '.' then
+                let fraction = at + 1
+                at = _skip_digits(text, fraction)
+
+                if at == fraction then
+                    return false
+                fi
+            fi
+
+            if at < text.length /\ (text[at] == 'e' \/ text[at] == 'E') then
+                at = at + 1
+
+                if at < text.length /\ (text[at] == '+' \/ text[at] == '-') then
+                    at = at + 1
+                fi
+
+                let exponent = at
+                at = _skip_digits(text, exponent)
+
+                if at == exponent then
+                    return false
+                fi
+            fi
+
+            return at == text.length
+        si
+
+        _skip_digits(text: string, start: int) -> int static is
+            let at mut = start
+
+            while at < text.length /\ text[at] >= '0' /\ text[at] <= '9' do
+                at = at + 1
+            od
+
+            return at
+        si
+
+        _has_exponent(text: string) -> bool static => text |> any(c => c == 'e' \/ c == 'E')
+
+        // The text of the number `value` holds, or null where it holds none.
+        _text(value: Value) -> string? static is
+            if let n: Value.NUMBER = value then
+                return if double.is_finite(n.value) then text_of(n.value) else null fi
+            elif let e: Value.EXACT_NUMBER = value then
+                return if is_number(e.text) then e.text else null fi
+            fi
+
+            return null
+        si
+    si
+
+    // A number's value: `digits`, a whole number with no zeros at either
+    // end, times ten to the power `exponent`. Zero has no digits.
+    class _DIGITS is
+        _digits: string
+        _is_negative: bool
+
+        exponent: int
+        length: int => _digits.length
+
+        // - text: a valid JSON number
+        init(text: string) is
+            let digits = StringBuilder()
+            let point mut = 0
+            let is_fraction mut = false
+            let at mut = 0
+
+            while at < text.length /\ text[at] != 'e' /\ text[at] != 'E' do
+                let c = text[at]
+
+                if c == '.' then
+                    is_fraction = true
+                elif c != '-' then
+                    if c != '0' \/ digits.length > 0 then
+                        digits.append(c)
+                    fi
+
+                    if is_fraction then
+                        point = point - 1
+                    fi
+                fi
+
+                at = at + 1
+            od
+
+            let all = digits.to_string()
+            let end mut = all.length
+
+            while end > 0 /\ all[end - 1] == '0' do
+                end = end - 1
+            od
+
+            _digits = all.substring(0, end)
+            _is_negative = text[0] == '-' /\ end > 0
+            exponent = if end == 0 then 0 else point + (all.length - end) + _read_exponent(text, at + 1) fi
+        si
+
+        // The whole part of the number.
+        whole: bigint is
+            let count = _digits.length + exponent
+
+            if count <= 0 then
+                return 0n
+            fi
+
+            let digits =
+                if exponent < 0 then
+                    _digits.substring(0, count)
+                else
+                    _digits.pad_right(count, '0')
+                fi
+
+            let size = bigint.parse(digits)
+
+            return if _is_negative then 0n - size else size fi
+        si
+
+        =~(other: _DIGITS) -> bool =>
+            _digits =~ other._digits /\ exponent == other.exponent /\ _is_negative == other._is_negative
+
+        get_hash_code() -> int => _digits.get_hash_code() * 31 + exponent
+
+        // The exponent that starts at `start`, or 0 where there is none. One
+        // too large to matter is held at a billion either way.
+        _read_exponent(text: string, start: int) -> int static is
+            if start >= text.length then
+                return 0
+            fi
+
+            let size mut = 0
+
+            for i in start..text.length do
+                let c = text[i]
+
+                if c >= '0' /\ c <= '9' /\ size < 100_000_000 then
+                    size = size * 10 + (int(c) - int('0'))
+                fi
+            od
+
+            return if text[start] == '-' then -size else size fi
+        si
+    si
+si

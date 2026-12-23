@@ -3,9 +3,10 @@ namespace Json is
     use Collections.KeyValuePair
 
     /// A JSON value: null, a boolean, a number, a string, an array, or an
-    /// object. A number is held as `double`, as every mainstream JSON
-    /// implementation holds it, so an integer past 2^53 loses precision
-    /// round-tripping through it.
+    /// object. A number is NUMBER where a `double` can hold it, and
+    /// EXACT_NUMBER where a `double` would change it. `as_number`,
+    /// `as_long`, `as_ulong` and `as_bigint` read either, and so does
+    /// `as_decimal` on .NET.
     union Value is
         /// JSON's null.
         NULL
@@ -13,8 +14,15 @@ namespace Json is
         /// `true` or `false`.
         BOOLEAN(value: bool)
 
-        /// A JSON number, held as `double`.
+        /// A JSON number whose value a `double` keeps: every whole number
+        /// up to 2^53, and those past it that are exactly a `double`, and
+        /// every number of up to 15 digits, such as 0.1 or 6.02e23.
         NUMBER(value: double)
+
+        /// A JSON number that a `double` would change, held as its text:
+        /// 9007199254740993 (2^53 + 1), 0.12345678901234567890 or 1e400.
+        /// `write` throws where the text is not a JSON number.
+        EXACT_NUMBER(text: string)
 
         /// A JSON string.
         STRING(value: string)
@@ -36,6 +44,19 @@ namespace Json is
 
     /// The JSON value for `value`.
     of(value: int) -> Value => Value.NUMBER(double(value))
+
+    /// The JSON value for `value`, with all its digits.
+    of(value: long) -> Value => _NUMBERS.of(value)
+
+    /// The JSON value for `value`, with all its digits.
+    of(value: ulong) -> Value => _NUMBERS.of(value)
+
+    /// The JSON value for `value`, with all its digits.
+    of(value: bigint) -> Value => _NUMBERS.of(value)
+
+    /// The JSON value for `value`, with all its digits.
+    @IF.dotnet()
+    of(value: decimal) -> Value => _NUMBERS.of(value)
 
     /// The JSON value for `value`.
     of(value: string) -> Value => Value.STRING(value)
@@ -62,11 +83,51 @@ namespace Json is
     as_string(value: Value) -> string? =>
         if let s: Value.STRING = value then s.value else null fi
 
-    /// `value`'s own number, where it holds NUMBER; null otherwise.
+    /// `value`'s own number, where it holds NUMBER or EXACT_NUMBER; null
+    /// otherwise. An EXACT_NUMBER is rounded to the nearest `double`.
     ///
     /// - value: the value to read
     as_number(value: Value) -> double? =>
-        if let n: Value.NUMBER = value then n.value else null fi
+        case value
+        when n: Value.NUMBER then n.value
+        when e: Value.EXACT_NUMBER then double.parse(e.text)
+        else null
+        esac
+
+    /// `value`'s own number, where it is a whole number that a `long` can
+    /// hold; null otherwise.
+    ///
+    /// - value: the value to read
+    as_long(value: Value) -> long? =>
+        if let whole = as_bigint(value) /\ whole >= bigint(long.min_value) /\ whole <= bigint(long.max_value) then
+            long(whole)
+        else
+            null
+        fi
+
+    /// `value`'s own number, where it is a whole number that a `ulong` can
+    /// hold; null otherwise.
+    ///
+    /// - value: the value to read
+    as_ulong(value: Value) -> ulong? =>
+        if let whole = as_bigint(value) /\ whole >= 0n /\ whole <= bigint(ulong.max_value) then
+            ulong(whole)
+        else
+            null
+        fi
+
+    /// `value`'s own number, where it is a whole number; null otherwise,
+    /// and for a number of more than 10,000 digits.
+    ///
+    /// - value: the value to read
+    as_bigint(value: Value) -> bigint? => _NUMBERS.whole(value, false)
+
+    /// `value`'s own number, where a `decimal` can hold it; null otherwise.
+    /// Digits past the 28th or so are rounded, as `decimal` itself does.
+    ///
+    /// - value: the value to read
+    @IF.dotnet()
+    as_decimal(value: Value) -> decimal? => _NUMBERS.as_decimal(value)
 
     /// `value`'s own flag, where it holds BOOLEAN; null otherwise.
     ///

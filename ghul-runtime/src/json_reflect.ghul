@@ -24,9 +24,9 @@ namespace Json is
     /// name starts with `$`, which the compiler synthesises, is left out.
     /// `null` and an absent optional both give `Value.NULL`.
     ///
-    /// Every number type gives a number, held as `double`, so a `long`,
-    /// `ulong`, `word`, `uword`, `bigint` or `decimal` with more digits than
-    /// a `double` can hold loses the last of them. A `char` gives a string.
+    /// Every number type gives a number with all its digits: NUMBER, or
+    /// EXACT_NUMBER for a `long`, `ulong`, `word`, `uword`, `bigint` or
+    /// `decimal` that a `double` would change. A `char` gives a string.
     ///
     /// - value: the value to convert, read through its own runtime type
     to_json(value: object?) -> Value static is
@@ -73,7 +73,7 @@ namespace Json is
         elif let n: int = value then
             return Value.NUMBER(double(n))
         elif let n: long = value then
-            return Value.NUMBER(double(n))
+            return of(n)
         elif let n: byte = value then
             return Value.NUMBER(double(int(n)))
         elif let n: ubyte = value then
@@ -85,17 +85,17 @@ namespace Json is
         elif let n: uint = value then
             return Value.NUMBER(double(long(n)))
         elif let n: ulong = value then
-            return Value.NUMBER(double(n))
+            return of(n)
         elif let n: word = value then
-            return Value.NUMBER(double(long(n)))
+            return of(long(n))
         elif let n: uword = value then
-            return Value.NUMBER(double(ulong(n)))
+            return of(ulong(n))
         elif let n: single = value then
             return Value.NUMBER(_widened(n))
         elif let c: char = value then
             return Value.STRING("{c}")
         elif let n: bigint = value then
-            return Value.NUMBER(double(n))
+            return of(n)
         fi
 
         return _decimal_value(value)
@@ -119,7 +119,7 @@ namespace Json is
     @IF.dotnet()
     _decimal_value(value: object) -> Value? static is
         if let n: decimal = value then
-            return Value.NUMBER(double(n))
+            return of(n)
         fi
 
         return null
@@ -227,9 +227,10 @@ namespace Json is
     /// and fields of the same name. A field `json` carries that the type
     /// has no member for is ignored. `Value.NULL` gives `null`.
     ///
-    /// A number outside the range of a type narrower than `int`, a `uint`, a
-    /// `single` or a `decimal` throws, and a fraction read into a whole
-    /// number type is dropped.
+    /// A number is read exactly into every type but `double` and `single`,
+    /// which round it, and `decimal`, which rounds past its 28 digits or so.
+    /// A number outside the range of the type throws, and a fraction read
+    /// into a whole number type is dropped.
     ///
     /// - json: the JSON value to read
     /// - type: the type to build
@@ -277,9 +278,9 @@ namespace Json is
         elif type =~ typeof double then
             return as_number(json)!
         elif type =~ typeof int then
-            return int(as_number(json)!)
+            return int(_read_within(json, type, int.min_value, int.max_value))
         elif type =~ typeof long then
-            return long(as_number(json)!)
+            return _read_within(json, type, long.min_value, long.max_value)
         elif type =~ typeof byte then
             return byte(_read_within(json, type, -128, 127))
         elif type =~ typeof ubyte then
@@ -289,19 +290,13 @@ namespace Json is
         elif type =~ typeof ushort then
             return ushort(_read_within(json, type, 0, 65535))
         elif type =~ typeof uint then
-            let read = as_number(json)!
-
-            if !(read >= 0.0 /\ read < 4294967296.0) then
-                throw _out_of_range(json, type)
-            fi
-
-            return uint(read)
+            return uint(_read_within(json, type, 0, 4294967295L))
         elif type =~ typeof ulong then
-            return ulong(as_number(json)!)
+            return _read_ulong(json, type)
         elif type =~ typeof word then
-            return word(long(as_number(json)!))
+            return word(_read_within(json, type, long.min_value, long.max_value))
         elif type =~ typeof uword then
-            return uword(ulong(as_number(json)!))
+            return uword(_read_ulong(json, type))
         elif type =~ typeof single then
             let read = as_number(json)!
 
@@ -319,7 +314,7 @@ namespace Json is
 
             return read[0]
         elif type =~ typeof bigint then
-            return bigint(as_number(json)!)
+            return _read_whole(json, type)
         fi
 
         return _read_decimal(json, type)
@@ -327,14 +322,34 @@ namespace Json is
 
     // The whole number in `json`, for a value of `type`, which holds those
     // from `least` to `most`.
-    _read_within(json: Value, type: Ghul.Type, least: int, most: int) -> int static is
-        let read = as_number(json)!
+    _read_within(json: Value, type: Ghul.Type, least: long, most: long) -> long static is
+        let read = _read_whole(json, type)
 
-        if !(read > double(least) - 1.0 /\ read < double(most) + 1.0) then
+        if read < bigint(least) \/ read > bigint(most) then
             throw _out_of_range(json, type)
         fi
 
-        return int(read)
+        return long(read)
+    si
+
+    _read_ulong(json: Value, type: Ghul.Type) -> ulong static is
+        let read = _read_whole(json, type)
+
+        if read < 0n \/ read > bigint(ulong.max_value) then
+            throw _out_of_range(json, type)
+        fi
+
+        return ulong(read)
+    si
+
+    // The whole number in `json`, for a value of `type`, without its
+    // fraction.
+    _read_whole(json: Value, type: Ghul.Type) -> bigint static is
+        if let read = _NUMBERS.whole(json, true) then
+            return read
+        fi
+
+        throw _out_of_range(json, type)
     si
 
     // The decimal in `json` where `type` is decimal, and otherwise null.
@@ -344,10 +359,8 @@ namespace Json is
             return null
         fi
 
-        let number = as_number(json)!
-
-        if Ghul.Math.abs(number) < 7.9e28 then
-            return decimal(number)
+        if let read = as_decimal(json) then
+            return read
         fi
 
         throw _out_of_range(json, type)

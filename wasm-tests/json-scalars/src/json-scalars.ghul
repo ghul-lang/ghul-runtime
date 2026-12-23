@@ -1,7 +1,7 @@
 // Every scalar type, written by `to_json` and read back by `from_json`: alone,
 // as a member, as a list's element, and as an optional member that is present
-// and then absent. Each type is tried at its extremes, or for a type with more
-// digits than a double can hold, at values that a double holds exactly.
+// and then absent. Each type is tried at its extremes, and at the whole numbers
+// either side of the last one a double can count to.
 use default
 
 class Holder[T] is
@@ -90,14 +90,14 @@ check_optionals() is
     all.a_int = int.min_value
     all.a_uint = uint.max_value
     all.a_long = long.min_value
-    all.a_ulong = 9223372036854775808UL
+    all.a_ulong = ulong.max_value
     all.a_word = word(long.min_value)
-    all.a_uword = uword(9223372036854775808UL)
+    all.a_uword = uword(ulong.max_value)
     all.a_single = single.max_value
     all.a_double = double.max_value
     all.a_char = '\uFFFF'
     all.a_string = "text"
-    all.a_bigint = bigint.parse("1180591620717411303424")
+    all.a_bigint = bigint.parse("123456789012345678901234567890")
 
     let present = Json.write(Json.to_json(all))
     let read = cast Optionals?(Json.from_json(Json.parse(present), typeof Optionals))!
@@ -165,15 +165,15 @@ entry() is
     check("ushort", [0us, 32768us, ushort.max_value])
     check("int", [int.min_value, -1, 0, int.max_value])
     check("uint", [0u, 2147483648u, uint.max_value])
-    check("long", [long.min_value, -9007199254740992L, 0L, 9007199254740992L])
-    check("ulong", [0UL, 9007199254740992UL, 9223372036854775808UL])
-    check("word", [word(int.min_value), 0w, word(int.max_value), word(long.min_value)])
-    check("uword", [0uw, uword(uint.max_value), uword(9223372036854775808UL)])
+    check("long", [long.min_value, -9007199254740993L, -9007199254740992L, 0L, 9007199254740992L, 9007199254740993L, 9007199254740994L, long.max_value])
+    check("ulong", [0UL, 9007199254740992UL, 9007199254740993UL, 9223372036854775807UL, 9223372036854775808UL, ulong.max_value])
+    check("word", [word(int.min_value), 0w, word(int.max_value), word(long.min_value), word(long.max_value)])
+    check("uword", [0uw, uword(uint.max_value), uword(9007199254740993UL), uword(ulong.max_value)])
     check("single", [single.min_value, -1.5s, 0.0s, 0.1s, 1.0e-45s, single.max_value])
     check("double", [double.min_value, -1.5, 0.0, 0.1, 5.0e-324, 1.0e15, double.max_value])
     check("char", ['a', '"', '\\', ' ', '\u0000', 'é', '\uFFFF'])
     check("string", ["", "a\nb", "\uD83D\uDE00"])
-    check("bigint", [-9007199254740992n, 0n, 9007199254740992n, bigint.parse("1180591620717411303424")])
+    check("bigint", [bigint.parse("-123456789012345678901234567890"), -9007199254740993n, -9007199254740992n, 0n, 9007199254740992n, 9007199254740993n, bigint.parse("1000000000000000000000"), bigint.parse("1180591620717411303424")])
 
     check_optionals()
     check_generic_optional()
@@ -185,6 +185,15 @@ entry() is
     refuse("32768", typeof short)
     refuse("65536", typeof ushort)
     refuse("4294967296", typeof uint)
+    refuse("2147483648", typeof int)
+    refuse("9223372036854775808", typeof long)
+    refuse("-9223372036854775809", typeof long)
+    refuse("18446744073709551616", typeof ulong)
+    refuse("-1", typeof ulong)
+    refuse("9223372036854775808", typeof word)
+    refuse("18446744073709551616", typeof uword)
+    refuse("1e999999999", typeof bigint)
+    refuse("\"5\"", typeof long)
     refuse("1e39", typeof single)
     refuse("\"ab\"", typeof char)
     refuse("\"\"", typeof char)

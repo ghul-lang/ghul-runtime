@@ -1,0 +1,7 @@
+{
+    "name": "json-exact-numbers",
+    "targets": ["wasm", "llvm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

@@ -72,7 +72,7 @@ namespace Json is
             when 'n' then _parse_null()
             else
                 if c == '-' \/ _is_digit(c) then
-                    Value.NUMBER(_parse_number())
+                    _parse_number()
                 else
                     throw ParseException("unexpected character '{c}'", _pos)
                 fi
@@ -109,7 +109,7 @@ namespace Json is
             od
         si
 
-        _parse_number() -> double is
+        _parse_number() -> Value is
             let start = _pos
 
             if _text[_pos] == '-' then
@@ -141,7 +141,7 @@ namespace Json is
                 _consume_digits()
             fi
 
-            return double.parse(_text.substring(start, _pos - start))
+            return _NUMBERS.of_text(_text.substring(start, _pos - start))
         si
 
         _require_digit() is
