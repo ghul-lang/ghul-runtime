@@ -362,7 +362,7 @@ namespace Tests is
         from_json__reads_a_decimal() is
             are_equal(-12.75m, cast decimal(Json.from_json(Json.parse("-12.75"), typeof decimal)!))
             are_equal(0.1m, (cast HOLDER_DTO_FIXTURE[decimal](Json.from_json(Json.parse("{{\"value\":0.1}}"), typeof HOLDER_DTO_FIXTURE[decimal])!)).value!)
-            are_equal(2.0m, (cast decimal[](Json.from_json(Json.parse("[1.5,2]"), typeof System.Decimal[])!))[1])
+            are_equal(2.0m, (cast decimal[](Json.from_json(Json.parse("[1.5,2]"), typeof decimal[])!))[1])
         si
 
         @Test()

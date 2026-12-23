@@ -1,6 +1,6 @@
 {
     "name": "json-scalars",
-    "targets": ["wasm"],
+    "targets": ["wasm", "llvm"],
     "language": { "reflection": "all" },
     "dependencies": {
         "ghul-runtime": { "path": "../.." }

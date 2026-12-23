@@ -60,7 +60,7 @@ check[T](name: string, values: T[]) is
             write_line("{name}: {value} is written as {written}")
         fi
 
-        let read = cast Holder[T](Json.from_json(Json.parse(written), typeof Holder[T])!)
+        let read = cast Holder[T]?(Json.from_json(Json.parse(written), typeof Holder[T]))!
 
         if !(read.value =~ value) then
             write_line("{name}: {value} in a member is read back as {read.value}")
@@ -76,7 +76,7 @@ si
 
 check_optionals() is
     let absent = Json.write(Json.to_json(Optionals()))
-    let nothing = cast Optionals(Json.from_json(Json.parse(absent), typeof Optionals)!)
+    let nothing = cast Optionals?(Json.from_json(Json.parse(absent), typeof Optionals))!
 
     write_line(absent)
     write_line("absent again: {Json.write(Json.to_json(nothing)) =~ absent}")
@@ -100,7 +100,7 @@ check_optionals() is
     all.a_bigint = bigint.parse("1180591620717411303424")
 
     let present = Json.write(Json.to_json(all))
-    let read = cast Optionals(Json.from_json(Json.parse(present), typeof Optionals)!)
+    let read = cast Optionals?(Json.from_json(Json.parse(present), typeof Optionals))!
 
     write_line(present)
     write_line("bool: {read.a_bool! =~ all.a_bool!}")
@@ -136,7 +136,7 @@ check_generic_optional() is
     present.value = 200ub
 
     let written = Json.write(Json.to_json(present))
-    let read = cast GenericOptional[ubyte](Json.from_json(Json.parse(written), typeof GenericOptional[ubyte])!)
+    let read = cast GenericOptional[ubyte]?(Json.from_json(Json.parse(written), typeof GenericOptional[ubyte]))!
 
     if !(written =~ "{{\"value\":200}}") \/ !((read.value ?? 0ub) =~ 200ub) then
         write_line("a generic optional: {written} {read.value}")

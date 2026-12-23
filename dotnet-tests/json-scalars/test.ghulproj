@@ -13,9 +13,7 @@
     <!-- The runtime's own warnings are its build's, not this test's. -->
     <ProjectReference Include="../../ghul-runtime/ghul-runtime.ghulproj" AdditionalProperties="GhulNoWarn=field-definite-assignment%3Bcast-may-throw" />
 
-    <!-- The program the native and wasm tests run, and what only .NET has. -->
-    <GhulSources Include="../../wasm-tests/json-scalars/src/*.ghul" />
-    <GhulSources Include="*.ghul" />
+    <GhulSources Include="**/*.ghul" />
   </ItemGroup>
 
   <Import Project="../../ghul-runtime/build/ghul.runtime.targets" />
