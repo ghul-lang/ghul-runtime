@@ -24,30 +24,18 @@ namespace Json is
     /// name starts with `$`, which the compiler synthesises, is left out.
     /// `null` and an absent optional both give `Value.NULL`.
     ///
+    /// Every number type gives a number, held as `double`, so a `long`,
+    /// `ulong`, `word`, `uword`, `bigint` or `decimal` with more digits than
+    /// a `double` can hold loses the last of them. A `char` gives a string.
+    ///
     /// - value: the value to convert, read through its own runtime type
     to_json(value: object?) -> Value static is
         if !value? then
             return Value.NULL
         fi
 
-        if let b: bool = value then
-            return Value.BOOLEAN(b)
-        fi
-
-        if let s: string = value then
-            return Value.STRING(s)
-        fi
-
-        if let n: double = value then
-            return Value.NUMBER(n)
-        fi
-
-        if let n: int = value then
-            return Value.NUMBER(double(n))
-        fi
-
-        if let n: long = value then
-            return Value.NUMBER(double(n))
+        if let scalar = _scalar(value) then
+            return scalar
         fi
 
         if let elements = _elements(value) then
@@ -73,6 +61,73 @@ namespace Json is
 
         return Value.OBJECT(fields)
     si
+
+    // The JSON value for `value` where it is a scalar, and otherwise null.
+    _scalar(value: object) -> Value? static is
+        if let b: bool = value then
+            return Value.BOOLEAN(b)
+        elif let s: string = value then
+            return Value.STRING(s)
+        elif let n: double = value then
+            return Value.NUMBER(n)
+        elif let n: int = value then
+            return Value.NUMBER(double(n))
+        elif let n: long = value then
+            return Value.NUMBER(double(n))
+        elif let n: byte = value then
+            return Value.NUMBER(double(int(n)))
+        elif let n: ubyte = value then
+            return Value.NUMBER(double(int(n)))
+        elif let n: short = value then
+            return Value.NUMBER(double(int(n)))
+        elif let n: ushort = value then
+            return Value.NUMBER(double(int(n)))
+        elif let n: uint = value then
+            return Value.NUMBER(double(long(n)))
+        elif let n: ulong = value then
+            return Value.NUMBER(double(n))
+        elif let n: word = value then
+            return Value.NUMBER(double(long(n)))
+        elif let n: uword = value then
+            return Value.NUMBER(double(ulong(n)))
+        elif let n: single = value then
+            return Value.NUMBER(_widened(n))
+        elif let c: char = value then
+            return Value.STRING("{c}")
+        elif let n: bigint = value then
+            return Value.NUMBER(double(n))
+        fi
+
+        return _decimal_value(value)
+    si
+
+    // The `double` with the shortest digits that reads back as `value`: 0.1
+    // for `0.1s`, where converting it would give 0.10000000149011612.
+    _widened(value: single) -> double static is
+        if single.is_finite(value) then
+            let shortest = double.parse(value.to_string())
+
+            if single(shortest) == value then
+                return shortest
+            fi
+        fi
+
+        return double(value)
+    si
+
+    // The JSON value for `value` where it is a decimal, and otherwise null.
+    @IF.dotnet()
+    _decimal_value(value: object) -> Value? static is
+        if let n: decimal = value then
+            return Value.NUMBER(double(n))
+        fi
+
+        return null
+    si
+
+    // Only .NET has decimals.
+    @IF.not.dotnet()
+    _decimal_value(value: object) -> Value? static => null
 
     // `value`'s elements where it is a sequence, and otherwise null.
     @IF.dotnet()
@@ -142,6 +197,7 @@ namespace Json is
     // property, and `MAYBE[T]`'s own value, or null where it holds none,
     // for one whose declared type is that carrier - boxing a `Nullable[T]`
     // already gives the same answer with no help needed here.
+    @IF.dotnet()
     _read(property: PropertyInfo, value: object) -> object? static is
         if Ghul.MAYBE[object].underlying_type(property.property_type)? then
             let maybe = property.get_value(value)!
@@ -153,6 +209,10 @@ namespace Json is
 
         return property.get_value(value)
     si
+
+    // Off .NET, boxing a `MAYBE[T]` gives its value, or null.
+    @IF.not.dotnet()
+    _read(property: PropertyInfo, value: object) -> object? static => property.get_value(value)
 
     /// The value `type` describes, read from `json`. A scalar is read
     /// directly, and an array is read into an array, or into a sequence
@@ -167,11 +227,21 @@ namespace Json is
     /// and fields of the same name. A field `json` carries that the type
     /// has no member for is ignored. `Value.NULL` gives `null`.
     ///
+    /// A number outside the range of a type narrower than `int`, a `uint`, a
+    /// `single` or a `decimal` throws, and a fraction read into a whole
+    /// number type is dropped.
+    ///
     /// - json: the JSON value to read
     /// - type: the type to build
     from_json(json: Value, type: Ghul.Type) -> object? static is
         if isa Value.NULL(json) then
             return null
+        fi
+
+        // A scalar type is looked for before anything is asked about the type,
+        // since `bigint` has no description to ask on wasm.
+        if let scalar = _read_scalar(json, type) then
+            return scalar
         fi
 
         let maybe_underlying = Ghul.MAYBE[object].underlying_type(type)
@@ -182,24 +252,8 @@ namespace Json is
 
         let target = Ghul.Reflection.optional_underlying_type(type) ?? type
 
-        if target =~ typeof bool then
-            return as_bool(json)!
-        fi
-
-        if target =~ typeof string then
-            return as_string(json)!
-        fi
-
-        if target =~ typeof double then
-            return as_number(json)!
-        fi
-
-        if target =~ typeof int then
-            return int(as_number(json)!)
-        fi
-
-        if target =~ typeof long then
-            return long(as_number(json)!)
+        if !(target =~ type) then
+            return from_json(json, target)
         fi
 
         if target.is_defined(typeof Ghul.Internal.UNION_ATTRIBUTE, false) then
@@ -212,6 +266,99 @@ namespace Json is
 
         return _build_object(json, target, null)
     si
+
+    // The scalar of type `type` read from `json`, or null where `type` is
+    // not a scalar type.
+    _read_scalar(json: Value, type: Ghul.Type) -> object? static is
+        if type =~ typeof bool then
+            return as_bool(json)!
+        elif type =~ typeof string then
+            return as_string(json)!
+        elif type =~ typeof double then
+            return as_number(json)!
+        elif type =~ typeof int then
+            return int(as_number(json)!)
+        elif type =~ typeof long then
+            return long(as_number(json)!)
+        elif type =~ typeof byte then
+            return byte(_read_within(json, type, -128, 127))
+        elif type =~ typeof ubyte then
+            return ubyte(_read_within(json, type, 0, 255))
+        elif type =~ typeof short then
+            return short(_read_within(json, type, -32768, 32767))
+        elif type =~ typeof ushort then
+            return ushort(_read_within(json, type, 0, 65535))
+        elif type =~ typeof uint then
+            let read = as_number(json)!
+
+            if !(read >= 0.0 /\ read < 4294967296.0) then
+                throw _out_of_range(json, type)
+            fi
+
+            return uint(read)
+        elif type =~ typeof ulong then
+            return ulong(as_number(json)!)
+        elif type =~ typeof word then
+            return word(long(as_number(json)!))
+        elif type =~ typeof uword then
+            return uword(ulong(as_number(json)!))
+        elif type =~ typeof single then
+            let read = as_number(json)!
+
+            if double.is_finite(read) /\ !single.is_finite(single(read)) then
+                throw _out_of_range(json, type)
+            fi
+
+            return single(read)
+        elif type =~ typeof char then
+            let read = as_string(json)!
+
+            if read.length != 1 then
+                throw Ghul.Exception("{write(json)} is not a single character")
+            fi
+
+            return read[0]
+        elif type =~ typeof bigint then
+            return bigint(as_number(json)!)
+        fi
+
+        return _read_decimal(json, type)
+    si
+
+    // The whole number in `json`, for a value of `type`, which holds those
+    // from `least` to `most`.
+    _read_within(json: Value, type: Ghul.Type, least: int, most: int) -> int static is
+        let read = as_number(json)!
+
+        if !(read > double(least) - 1.0 /\ read < double(most) + 1.0) then
+            throw _out_of_range(json, type)
+        fi
+
+        return int(read)
+    si
+
+    // The decimal in `json` where `type` is decimal, and otherwise null.
+    @IF.dotnet()
+    _read_decimal(json: Value, type: Ghul.Type) -> object? static is
+        if !(type =~ typeof decimal) then
+            return null
+        fi
+
+        let number = as_number(json)!
+
+        if Ghul.Math.abs(number) < 7.9e28 then
+            return decimal(number)
+        fi
+
+        throw _out_of_range(json, type)
+    si
+
+    // Only .NET has decimals.
+    @IF.not.dotnet()
+    _read_decimal(json: Value, type: Ghul.Type) -> object? static => null
+
+    _out_of_range(json: Value, type: Ghul.Type) -> Ghul.Exception static =>
+        Ghul.Exception("{write(json)} is not a number that {type.name} can hold")
 
     // An instance of `type` holding `items`: an array of the element type
     // for an array or a sequence trait, and otherwise `type` itself made
