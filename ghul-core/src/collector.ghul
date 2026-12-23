@@ -47,10 +47,11 @@ namespace Ghul.Internal.Collector is
     @extern("", "$libghul_out_of_memory")
     _out_of_memory()
 
-    // Reports a call from a thread foreign code started, and ends the program.
+    // Starts the runtime if foreign code called in before the program began.
     @extern("", "$libghul_start")
     _start_runtime()
 
+    // Reports a call from a thread foreign code started, and ends the program.
     @extern("", "$libghul_refuse_foreign_thread")
     _refuse_foreign_thread()
 
