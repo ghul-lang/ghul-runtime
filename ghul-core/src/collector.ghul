@@ -1363,6 +1363,19 @@ namespace Ghul.Internal.Collector is
                 block = next
             od
 
+            // Taken apart, or a word that looks like the address of one of
+            // these cells would keep all those after it.
+            let cell mut = read[word](slot, _HELD)
+
+            write[word](slot, _HELD, 0w)
+
+            while cell != 0w do
+                let next = read[word](cell, 0)
+
+                write[word](cell, 0, 0w)
+                cell = next
+            od
+
             slot = slot + word(_SLOT_BYTES)
         od
 
@@ -1375,7 +1388,6 @@ namespace Ghul.Internal.Collector is
         while slot < end do
             let block mut = read[word](slot, _SWEPT)
 
-            write[word](slot, _HELD, 0w)
             write[word](slot, _SWEPT, 0w)
             write[word](slot, _UNSWEPT, 0w)
 
