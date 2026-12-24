@@ -3,10 +3,11 @@
 // The garbage collector a native program is built with where its project
 // chooses `ghul`. A build that uses another collector leaves this out.
 //
-// It marks from the roots and sweeps, on one thread, and never moves an
-// object. The roots are the program's globals and every word on the stack,
-// whatever it is for: a word that looks like an address inside an object, or
-// on the stack just past one, keeps the object.
+// It marks from the roots and sweeps, and never moves an object. The thread
+// that collects stops all the others first. The roots are the program's globals
+// and every word on each thread's stack, whatever it is for: a word that looks
+// like an address inside an object, or on a stack just past one, keeps the
+// object.
 //
 // An object that optimized code holds only by an address outside it isn't
 // found, and is freed while it is still in use. LLVM can leave a loop with
@@ -17,6 +18,12 @@
 // one size, or is the first of the run of blocks one large object takes. It
 // starts with a header, then a byte for each cell that says whether the cell
 // is marked. Blocks are swept as their cells are needed.
+//
+// Each thread allocates from lists of free cells of its own, without a lock.
+// Everything else here is used only by the thread that holds the heap's lock.
+// A thread can be stopped anywhere outside it, between taking a cell from its
+// list and storing the next one too, so a collection leaves the lists as they
+// are.
 //
 // The compiler finds the functions here that a program calls by their names
 // and exact types, and gives them the names libghul and compiled code call.
@@ -38,8 +45,8 @@ namespace Ghul.Internal.Collector is
     @extern("", "mmap")
     _mmap(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word
 
-    @extern("", "munmap")
-    _munmap(address: word, length: word) -> int
+    @extern("", "$libghul_threads_unmap")
+    _unmap(address: word, length: word)
 
     @extern("", "getenv")
     _getenv(name: word) -> word
@@ -61,9 +68,61 @@ namespace Ghul.Internal.Collector is
     @extern("", "$ghul_stack_low")
     _stack_low() -> word
 
-    // The address after the first word put on the stack, or 0 if not known.
-    @extern("", "$libghul_stack_high")
-    _stack_high() -> word
+    @extern("", "$libghul_heap_lock")
+    _lock()
+
+    @extern("", "$libghul_heap_unlock")
+    _unlock()
+
+    // The calling thread's lists of free cells. ghul-llvm puts a read of a
+    // thread-local variable in place of the call.
+    @extern("", "$ghul_thread_cells")
+    _thread_cells() -> word
+
+    // Makes the calling thread the first one, with memory for its lists.
+    @extern("", "$libghul_threads_begin")
+    _begin_threads(cells: word)
+
+    // Stops every other thread, and has them go on. Until they do, call no C
+    // function that takes a lock.
+    @extern("", "$libghul_threads_stop")
+    _stop_others()
+
+    @extern("", "$libghul_threads_resume")
+    _resume_others()
+
+    // The record of the thread after another's, or of the first for 0.
+    @extern("", "$libghul_threads_next")
+    _next_thread(record: word) -> word
+
+    @extern("", "$libghul_threads_current")
+    _this_thread() -> word
+
+    // A record for a thread that is about to start.
+    @extern("", "$libghul_thread_new")
+    _thread_record() -> word
+
+    @extern("", "$libghul_thread_start")
+    _start_thread(action: word, stack_size: long, record: word) -> word
+
+    @extern("", "$libghul_thread_join")
+    _join_thread(thread: word)
+
+    // For a call from foreign code: see enter_from_foreign.
+    @extern("", "$libghul_thread_enter")
+    _enter_thread() -> int
+
+    @extern("", "$libghul_thread_register")
+    _register_thread(record: word) -> int
+
+    @extern("", "$libghul_thread_leave")
+    _leave_thread(entered: int)
+
+    @extern("", "$libghul_threads_before_fork")
+    _before_fork()
+
+    @extern("", "$libghul_threads_after_fork")
+    _after_fork()
 
     // Calls the finalizer at the first address on the object at the second.
     @extern("", "$ghul_run_finalizer")
@@ -77,13 +136,10 @@ namespace Ghul.Internal.Collector is
     @extern("", "$libghul_start")
     _start_runtime()
 
-    // Reports a call from a thread foreign code started, and ends the program.
-    @extern("", "$libghul_refuse_foreign_thread")
-    _refuse_foreign_thread()
-
-    @no_allocate()
-    @extern("", "pthread_self")
-    _this_thread() -> word
+    // A thread's record, as libghul's threads.c has it.
+    _THREAD_CELLS: int => 0
+    _THREAD_LOW: int => 8      // of its stack, while it is stopped
+    _THREAD_HIGH: int => 16    // the address after its stack's first word
 
     _BLOCK: word => 65536w
 
@@ -102,13 +158,18 @@ namespace Ghul.Internal.Collector is
 
     // What is kept for each cell size, once for cells that can hold
     // references and once for cells that can't.
-    _FREE: int => 0        // the first free cell, linked through their first words
+    // The first word of each is not used.
     _SWEPT: int => 8       // blocks swept since the last mark
     _UNSWEPT: int => 16    // blocks that still carry its marks
     _HELD: int => 24       // free cells, where every allocation takes the slow path
     _SLOT_BYTES: int => 32
 
     _CLASSES: int => 42
+
+    // A thread's lists: for each cell size, the first free cell that can hold
+    // references, then the first that can't. Cells are linked through their
+    // first words.
+    _LISTS_BYTES: int => 672
     _LARGEST_CELL: word => 32720w
 
     _slots: word
@@ -153,8 +214,6 @@ namespace Ghul.Internal.Collector is
     _stack_end: word
     _has_overflowed: bool  // an object was marked and there was no room to keep it
 
-    _main_thread: word
-    _main_stack: word      // the address after its first word
 
     // Tables of two words a row: see _new_table. Between calls there is room
     // in _finalizers for one more row, and in _ready for that row and all of
@@ -210,12 +269,7 @@ namespace Ghul.Internal.Collector is
         _growth = 1024w
         _target = word(_read_target()) << 20
         _raise_limit()
-        _main_thread = _this_thread()
-        _main_stack = _stack_high()
-
-        if _main_stack == 0w then
-            _out_of_memory()
-        fi
+        _begin_threads(_map_or_fail(4096w))
 
         let stack = _first_limit >> 5
 
@@ -335,15 +389,15 @@ namespace Ghul.Internal.Collector is
     allocate(size: word) -> word is
         if size <= _LARGEST_CELL then
             let c = int(read[ubyte](_class_of, int((size + 15w) >> 4)))
-            let slot = _slots + word(c * 64)
-            let cell = read[word](slot, _FREE)
+            let list = _thread_cells() + word(c * 16)
+            let cell = read[word](list, 0)
 
             if cell != 0w then
-                write[word](slot, _FREE, read[word](cell, 0))
+                write[word](list, 0, read[word](cell, 0))
                 return cell
             fi
 
-            return _refill(slot, c, 0w)
+            return _refill(c, 0w)
         fi
 
         return _allocate_large(size, 0w)
@@ -353,19 +407,26 @@ namespace Ghul.Internal.Collector is
     allocate_atomic(size: word) -> word is
         if size <= _LARGEST_CELL then
             let c = int(read[ubyte](_class_of, int((size + 15w) >> 4)))
-            let slot = _slots + word(c * 64 + _SLOT_BYTES)
-            let cell = read[word](slot, _FREE)
+            let list = _thread_cells() + word(c * 16 + 8)
+            let cell = read[word](list, 0)
 
             if cell != 0w then
-                write[word](slot, _FREE, read[word](cell, 0))
+                write[word](list, 0, read[word](cell, 0))
                 return cell
             fi
 
-            return _refill(slot, c, 1w)
+            return _refill(c, 1w)
         fi
 
         return _allocate_large(size, 1w)
     si
+
+    _slot_of(c: int, atomic: word) -> word => _slots + word(c * 64) + atomic * word(_SLOT_BYTES)
+
+    // Where the calling thread's free cells of a size go. Where every
+    // allocation has to come here, that is not its own list.
+    _list_of(slot: word, c: int, atomic: word) -> word =>
+        if _every != 0 then slot + word(_HELD) else _thread_cells() + word(c * 16) + atomic * 8w fi
 
     // An allocation that never collects, or 0 where there is no memory.
     _allocate_for_c(size: word, atomic: word) -> word is
@@ -378,11 +439,11 @@ namespace Ghul.Internal.Collector is
         fi
 
         let c = int(read[ubyte](_class_of, int((size + 15w) >> 4)))
-        let slot = _slots + word(c * 64) + atomic * word(_SLOT_BYTES)
+        let slot = _slot_of(c, atomic)
 
         // Once a collection is due, the cells C code leaves are kept from the
         // program, so that its next allocation collects.
-        let list = if _every != 0 \/ _is_due then _HELD else _FREE fi
+        let list = if _is_due then slot + word(_HELD) else _list_of(slot, c, atomic) fi
         let cell = _swept_cell(slot, list)
 
         return if cell != 0w then cell else _new_cell(slot, c, atomic, list) fi
@@ -392,7 +453,11 @@ namespace Ghul.Internal.Collector is
     /// collects, since C code can hold references where no scan finds them.
     @no_allocate()
     allocate_for_c(size: word) -> word is
+        _lock()
+
         let result = _allocate_for_c(size, 0w)
+
+        _unlock()
 
         if result != 0w then
             _fill(result, ((size + 7w) >> 3) << 3, 0L)
@@ -403,11 +468,29 @@ namespace Ghul.Internal.Collector is
 
     /// The same, not zeroed, for memory that never holds a reference.
     @no_allocate()
-    allocate_atomic_for_c(size: word) -> word => _allocate_for_c(size, 1w)
+    allocate_atomic_for_c(size: word) -> word is
+        _lock()
+
+        let result = _allocate_for_c(size, 1w)
+
+        _unlock()
+
+        return result
+    si
 
     /// Memory for C code that is kept until `free` is called on it.
     @no_allocate()
     allocate_kept(size: word) -> word is
+        _lock()
+
+        let result = _allocate_kept(size)
+
+        _unlock()
+
+        return result
+    si
+
+    _allocate_kept(size: word) -> word is
         if _is_full(_kept) then
             let larger = _larger(_kept)
 
@@ -418,9 +501,10 @@ namespace Ghul.Internal.Collector is
             _kept = larger
         fi
 
-        let result = allocate_for_c(size)
+        let result = _allocate_for_c(size, 0w)
 
         if result != 0w then
+            _fill(result, ((size + 7w) >> 3) << 3, 0L)
             _add_row(_kept, result, 0w)
         fi
 
@@ -442,7 +526,12 @@ namespace Ghul.Internal.Collector is
         fi
 
         let atomic = read[word](block, _ATOMIC)
+
+        _lock()
+
         let result = _allocate_for_c(size, atomic)
+
+        _unlock()
 
         if result != 0w then
             let copied = if size < old then size else old fi
@@ -462,6 +551,12 @@ namespace Ghul.Internal.Collector is
     /// Lets go of memory C code was given.
     @no_allocate()
     free(memory: word) is
+        _lock()
+        _forget_kept(memory)
+        _unlock()
+    si
+
+    _forget_kept(memory: word) is
         let count = read[word](_kept, 0)
         let i mut = 0w
 
@@ -491,33 +586,30 @@ namespace Ghul.Internal.Collector is
         return copy
     si
 
-    // The next free cell where the list the program allocates from is empty.
-    _refill(slot: word, c: int, atomic: word) -> word is
+    // The next free cell where the thread's own list is empty.
+    _refill(c: int, atomic: word) -> word is
+        _lock()
         _count_down()
 
         if _is_due then
-            _collect_and_finalize()
+            _collect_unless_held()
         fi
 
-        let list = if _every != 0 then _HELD else _FREE fi
-        let cell mut = _swept_cell(slot, list)
+        let cell mut = _next_cell(c, atomic, _allocated <= _limit)
 
         if cell == 0w /\ _allocated > _limit then
-            _collect_and_finalize()
-            cell = _swept_cell(slot, list)
+            _collect_unless_held()
+            cell = _next_cell(c, atomic, true)
         fi
 
-        if cell == 0w then
-            cell = _new_cell(slot, c, atomic, list)
-        fi
+        _unlock()
+        _run_finalizers()
 
         if cell == 0w then
             _collect_all()
-            cell = _swept_cell(slot, list)
-
-            if cell == 0w then
-                cell = _new_cell(slot, c, atomic, list)
-            fi
+            _lock()
+            cell = _next_cell(c, atomic, true)
+            _unlock()
         fi
 
         if cell == 0w then
@@ -525,6 +617,15 @@ namespace Ghul.Internal.Collector is
         fi
 
         return cell
+    si
+
+    // A free cell, from a new block only where `can_grow`, or 0.
+    _next_cell(c: int, atomic: word, can_grow: bool) -> word is
+        let slot = _slot_of(c, atomic)
+        let list = _list_of(slot, c, atomic)
+        let cell = _swept_cell(slot, list)
+
+        return if cell != 0w \/ !can_grow then cell else _new_cell(slot, c, atomic, list) fi
     si
 
     // Makes a collection due at every nth allocation that comes here, where
@@ -541,12 +642,12 @@ namespace Ghul.Internal.Collector is
     si
 
     // A free cell from `list` or from a block not yet swept, or 0.
-    _swept_cell(slot: word, list: int) -> word is
+    _swept_cell(slot: word, list: word) -> word is
         do
-            let cell = read[word](slot, list)
+            let cell = read[word](list, 0)
 
             if cell != 0w then
-                write[word](slot, list, read[word](cell, 0))
+                write[word](list, 0, read[word](cell, 0))
                 return cell
             fi
 
@@ -565,7 +666,7 @@ namespace Ghul.Internal.Collector is
 
     // A cell from a new block, whose others go on `list`, or 0 where there is
     // no memory for one.
-    _new_cell(slot: word, c: int, atomic: word, list: int) -> word is
+    _new_cell(slot: word, c: int, atomic: word, list: word) -> word is
         let fresh = _take_blocks(1w)
 
         if fresh == 0w then
@@ -581,7 +682,7 @@ namespace Ghul.Internal.Collector is
         return _swept_cell(slot, list)
     si
 
-    // Has the program's next allocation collect, by leaving it no free cells.
+    // Has the thread's next allocation collect, by leaving it no free cells.
     // The collection finds them again.
     _make_due() is
         if _is_due then
@@ -590,13 +691,7 @@ namespace Ghul.Internal.Collector is
 
         _is_due = true
 
-        let slot mut = _slots
-        let end = _slots + word(_CLASSES * 64)
-
-        while slot < end do
-            write[word](slot, _FREE, 0w)
-            slot = slot + word(_SLOT_BYTES)
-        od
+        _fill(_thread_cells(), word(_LISTS_BYTES), 0L)
     si
 
     // Sizes this large are a mistake or an attack, and overflow below.
@@ -607,17 +702,23 @@ namespace Ghul.Internal.Collector is
             _out_of_memory()
         fi
 
+        _lock()
         _count_down()
 
         if _is_due \/ _allocated > _limit then
-            _collect_and_finalize()
+            _collect_unless_held()
         fi
 
         let object mut = _new_large(size, atomic)
 
+        _unlock()
+        _run_finalizers()
+
         if object == 0w then
             _collect_all()
+            _lock()
             object = _new_large(size, atomic)
+            _unlock()
         fi
 
         if object == 0w then
@@ -858,7 +959,7 @@ namespace Ghul.Internal.Collector is
                 let table = _map(524288w)
 
                 if table == 0w then
-                    _munmap(mapped, bytes)
+                    _unmap(mapped, bytes)
                     return 0w
                 fi
 
@@ -905,11 +1006,12 @@ namespace Ghul.Internal.Collector is
         od
     si
 
-    // Adds the unmarked cells of `block` to `list`, and clears its marks.
-    _sweep(slot: word, block: word, list: int) is
+    // Adds the unmarked cells of `block` to the list at `list`, and clears its
+    // marks.
+    _sweep(slot: word, block: word, list: word) is
         let size = read[word](block, _SIZE)
         let cells = read[word](block, _CELLS)
-        let free mut = read[word](slot, list)
+        let free mut = read[word](list, 0)
         let i mut = cells - 1w
         let cell mut = block + read[word](block, _FIRST) + size * i
 
@@ -929,7 +1031,7 @@ namespace Ghul.Internal.Collector is
             i = i - 1w
         od
 
-        write[word](slot, list, free)
+        write[word](list, 0, free)
         write[word](block, _MARKED, 0w)
         write[word](block, _NEXT, read[word](slot, _SWEPT))
         write[word](slot, _SWEPT, block)
@@ -1005,7 +1107,7 @@ namespace Ghul.Internal.Collector is
         fi
 
         _copy(_stack, larger, bytes)
-        _munmap(_stack, bytes)
+        _unmap(_stack, bytes)
 
         _stack = larger
         _stack_top = larger + bytes
@@ -1100,18 +1202,33 @@ namespace Ghul.Internal.Collector is
             i = i + 1w
         od
 
-        _mark_stack()
+        _mark_stacks()
 
         _mark_rows(_kept, 0w)
         _mark_rows(_ready, _next_ready)
     si
 
+    _mark_stacks() is
+        let this = _this_thread()
+        let thread mut = _next_thread(0w)
+
+        _mark_stack(_stack_low(), read[word](this, _THREAD_HIGH))
+
+        while thread != 0w do
+            if thread != this then
+                _mark_stack(read[word](thread, _THREAD_LOW), read[word](thread, _THREAD_HIGH))
+            fi
+
+            thread = _next_thread(thread)
+        od
+    si
+
     // Optimized code can keep only the address just past an object, which can
     // also be where the next one starts, so each word counts for both.
-    _mark_stack() is
-        let at mut = _stack_low()
+    _mark_stack(low: word, high: word) is
+        let at mut = low
 
-        while at < _main_stack do
+        while at < high do
             let value = read[word](at, 0)
 
             _mark(value)
@@ -1190,33 +1307,41 @@ namespace Ghul.Internal.Collector is
         _mark_rows(_ready, _next_ready)
     si
 
-    // Marks the cells on the lists allocation takes from, so that the sweep
-    // passes over them and the lists stay as they are. A free cell isn't
-    // scanned and doesn't count as live.
-    _mark_free_cells(slots: word) is
-        let slot mut = slots
-        let end = slots + word(_CLASSES * 64)
+    // Marks the cells on every thread's lists, so that the sweep passes over
+    // them and the lists stay as they are. A free cell isn't scanned and
+    // doesn't count as live.
+    _mark_free_cells() is
+        let thread mut = _next_thread(0w)
 
-        while slot < end do
-            let cell mut = read[word](slot, _FREE)
+        while thread != 0w do
+            let list mut = read[word](thread, _THREAD_CELLS)
+            let end = list + word(_LISTS_BYTES)
 
-            while cell != 0w do
-                let block = _block_of(cell)
-                let index = _cell_at(block, cell - block - read[word](block, _FIRST))
+            while list < end do
+                let cell mut = read[word](list, 0)
 
-                write[ubyte](block + index, _MARKS, 1ub)
-                write[word](block, _MARKED, read[word](block, _MARKED) + 1w)
-                cell = read[word](cell, 0)
+                while cell != 0w do
+                    let block = _block_of(cell)
+                    let index = _cell_at(block, cell - block - read[word](block, _FIRST))
+
+                    write[ubyte](block + index, _MARKS, 1ub)
+                    write[word](block, _MARKED, read[word](block, _MARKED) + 1w)
+                    cell = read[word](cell, 0)
+                od
+
+                list = list + 8w
             od
 
-            slot = slot + word(_SLOT_BYTES)
+            thread = _next_thread(thread)
         od
     si
 
-    /// Marks what the program can reach, and makes the rest free. Runs no
-    /// finalizers.
+    /// Marks what the program can reach, and makes the rest free, with every
+    /// other thread stopped. Runs no finalizers. The caller holds the lock.
     @no_allocate()
     collect() is
+        _stop_others()
+
         _is_due = false
         _live = 0w
         _stack_top = _stack
@@ -1241,7 +1366,7 @@ namespace Ghul.Internal.Collector is
             slot = slot + word(_SLOT_BYTES)
         od
 
-        _mark_free_cells(_slots)
+        _mark_free_cells()
         _mark_roots()
         _find_ready()
 
@@ -1261,7 +1386,7 @@ namespace Ghul.Internal.Collector is
                     _release(block)
                 elif _every != 0 then
                     // At once, so nothing freed can still be read.
-                    _sweep(slot, block, _HELD)
+                    _sweep(slot, block, slot + word(_HELD))
                 else
                     write[word](block, _NEXT, read[word](slot, _UNSWEPT))
                     write[word](slot, _UNSWEPT, block)
@@ -1305,6 +1430,8 @@ namespace Ghul.Internal.Collector is
 
         _limit = if room > least then room else least fi
         _raise_limit()
+
+        _resume_others()
     si
 
     // --- Finalizers --------------------------------------------------------
@@ -1387,64 +1514,99 @@ namespace Ghul.Internal.Collector is
     si
 
     /// Has `finalizer`, a function's address, called on `object` once nothing
-    /// refers to it. It runs during a later allocation, on the program's one
-    /// thread. It does not run if the program ends first. This can collect, as
-    /// an allocation can.
+    /// refers to it. It runs during a later allocation, on whichever thread
+    /// makes it. It does not run if the program ends first. This can collect,
+    /// as an allocation can.
     register_finalizer(object: word, finalizer: word) is
+        _lock()
         _add_row(_finalizers, object, finalizer)
 
         if !_make_room() then
-            // The finalizers this runs leave their rows free.
-            _collect_all()
+            _collect_unless_held()
 
             if !_make_room() then
                 _out_of_memory()
             fi
         fi
+
+        _unlock()
     si
 
-    _collect_and_finalize() is
+    _collect_unless_held() is
         if _holds > 0 then
             _is_due = true
+        else
+            collect()
+        fi
+    si
+
+    // Runs the finalizers that are ready, without the lock. One that allocates
+    // can collect in turn, and another thread can collect meanwhile. What
+    // those find is run by the loop already running.
+    _run_finalizers() is
+        if read[word](_ready, 0) == 0w \/ !_begin_finalizing() then
             return
         fi
-
-        collect()
-
-        // A finalizer that allocates can collect in turn. What that finds is
-        // run by the loop already running.
-        if _is_finalizing \/ read[word](_ready, 0) == 0w then
-            return
-        fi
-
-        _is_finalizing = true
 
         try
-            while _next_ready < read[word](_ready, 0) do
-                let row = _row(_ready, _next_ready)
-                let object = read[word](row, 0)
-                let finalizer = read[word](row, 8)
-
-                _next_ready = _next_ready + 1w
-                _run_finalizer(finalizer, object)
+            while _run_next_finalizer() do
             od
-
-            write[word](_ready, 0, 0w)
-            _next_ready = 0w
         finally
+            _lock()
+
+            if _next_ready == read[word](_ready, 0) then
+                write[word](_ready, 0, 0w)
+                _next_ready = 0w
+            fi
+
             _is_finalizing = false
+            _unlock()
         yrt
+    si
+
+    _begin_finalizing() -> bool is
+        _lock()
+
+        let result = !_is_finalizing
+
+        _is_finalizing = true
+        _unlock()
+
+        return result
+    si
+
+    _run_next_finalizer() -> bool is
+        _lock()
+
+        if _next_ready == read[word](_ready, 0) then
+            _unlock()
+            return false
+        fi
+
+        let row = _row(_ready, _next_ready)
+        let object = read[word](row, 0)
+        let finalizer = read[word](row, 8)
+
+        _next_ready = _next_ready + 1w
+        _unlock()
+        _run_finalizer(finalizer, object)
+
+        return true
     si
 
     // Frees all it can, before giving up for want of memory. An object with a
     // finalizer, and what it refers to, are only freed by the collection after
     // the one that runs it.
     _collect_all() is
-        _collect_and_finalize()
+        _lock()
+        _collect_unless_held()
+        _unlock()
 
-        if _holds == 0 then
-            collect()
-        fi
+        _run_finalizers()
+
+        _lock()
+        _collect_unless_held()
+        _unlock()
     si
 
     // --- What else a program and libghul ask -------------------------------
@@ -1456,34 +1618,49 @@ namespace Ghul.Internal.Collector is
     /// See `bytes_since_collection`.
     try_collect(stop: word) -> bool => true
 
-    /// There are no other threads to start.
+    /// One thread marks, so there are no others to start.
     start_markers() is si
 
-    /// There are no threads to stop for a fork.
-    before_fork() is si
+    /// Keeps other threads from changing the heap until `after_fork`, so that
+    /// the child, where only the calling thread goes on, has a whole one.
+    before_fork() is
+        _before_fork()
+    si
 
-    /// See `before_fork`.
-    after_fork() is si
+    /// See `before_fork`. Called in both the parent and the child.
+    after_fork() is
+        _after_fork()
+    si
 
     /// Until `release`, nothing is collected. libghul makes the exception for
     /// a read through null between the two, when the registers the read was
     /// made with might not be on the stack.
     hold() is
+        _lock()
         _holds = _holds + 1
+        _unlock()
     si
 
     /// See `hold`.
     release() is
+        _lock()
         _holds = _holds - 1
+        _unlock()
     si
 
     /// The bytes the program holds: what is reachable where a collection is
     /// asked for first, and otherwise the size of the blocks in use.
     heap_bytes(force_full_collection: bool) -> double is
         if force_full_collection then
-            _collect_and_finalize()
+            _lock()
+            _collect_unless_held()
 
-            return double(long(_live))
+            let live = _live
+
+            _unlock()
+            _run_finalizers()
+
+            return double(long(live))
         fi
 
         return double(long(_in_use))
@@ -1497,26 +1674,45 @@ namespace Ghul.Internal.Collector is
         fi
     si
 
-    /// A program with this collector runs on one thread.
-    start_thread(action: word, stack_size: long) -> word =>
-        throw Ghul.NotSupportedException("a program built with the ghul collector can't start a thread")
+    // A record for a thread, with lists of free cells that are all empty.
+    _new_thread() -> word is
+        let record = _thread_record()
+        let cells = read[word](record, _THREAD_CELLS)
 
-    /// Nothing can be waited for, since no thread was started.
-    join_thread(thread: word) is si
-
-    /// Called as foreign code calls into the program.
-    enter_from_foreign() -> int is
-        // Where C has the main function, nothing has started the runtime. It
-        // starts once.
-        _start_runtime()
-
-        if _this_thread() != _main_thread then
-            _refuse_foreign_thread()
+        if cells == 0w then
+            write[word](record, _THREAD_CELLS, _map_or_fail(4096w))
+        else
+            _fill(cells, word(_LISTS_BYTES), 0L)
         fi
 
-        return 0
+        return record
     si
 
-    /// Called as the program returns to it.
-    leave_to_foreign(entered: int) is si
+    /// Starts a thread that calls the function value `action`, with a stack of
+    /// `stack_size` bytes, or of the usual size for 0. Answers what
+    /// `join_thread` takes, or 0 where the system can't start one.
+    start_thread(action: word, stack_size: long) -> word => _start_thread(action, stack_size, _new_thread())
+
+    /// Waits for a thread to end.
+    join_thread(thread: word) is
+        _join_thread(thread)
+    si
+
+    /// Called as foreign code calls into the program. A thread the program
+    /// didn't start is known to the collector only during the call.
+    enter_from_foreign() -> int is
+        _start_runtime()
+
+        let entered = _enter_thread()
+
+        return if entered == _NOT_REGISTERED then _register_thread(_new_thread()) else entered fi
+    si
+
+    _NOT_REGISTERED: int => 3
+
+    /// Called as the program returns to it, with what `enter_from_foreign`
+    /// answered.
+    leave_to_foreign(entered: int) is
+        _leave_thread(entered)
+    si
 si
