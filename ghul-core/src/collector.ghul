@@ -15,11 +15,20 @@
 //
 // The compiler finds the functions here that a program calls by their names
 // and exact types, and gives them the names libghul and compiled code call.
-// Nothing `collect` reaches can allocate, and ghul-llvm refuses the build if
-// it can.
+// A function marked `@no_allocate()`, and everything it calls, can't use the
+// allocator or run a finalizer, and a native build fails if it can. The ones
+// C code calls are marked, so none of them can start a collection.
 namespace Ghul.Internal.Collector is
     use Ghul.Interop.read
     use Ghul.Interop.write
+
+    // Lets compilers older than 97.15.0 build this file. They don't know
+    // `@no_allocate()`, and look for an attribute class of that name. Newer
+    // ones never use this class. Remove it once the runtime requires compiler
+    // 97.15.0 or later.
+    class no_allocate is
+        init() is si
+    si
 
     @extern("", "mmap")
     _mmap(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word
@@ -55,6 +64,7 @@ namespace Ghul.Internal.Collector is
     @extern("", "$libghul_refuse_foreign_thread")
     _refuse_foreign_thread()
 
+    @no_allocate()
     @extern("", "pthread_self")
     _this_thread() -> word
 
@@ -165,6 +175,7 @@ namespace Ghul.Internal.Collector is
         else 32720 fi
 
     /// Prepares the collector. Called once, before anything is allocated.
+    @no_allocate()
     start() is
         _slots = _map_or_fail(8192w)
         _class_of = _slots + 4096w
@@ -240,10 +251,10 @@ namespace Ghul.Internal.Collector is
                 return cell
             fi
 
-            return _refill(slot, c, 0w, true)
+            return _refill(slot, c, 0w)
         fi
 
-        return _allocate_large(size, 0w, true)
+        return _allocate_large(size, 0w)
     si
 
     /// The same, for an object that never holds a reference.
@@ -258,25 +269,36 @@ namespace Ghul.Internal.Collector is
                 return cell
             fi
 
-            return _refill(slot, c, 1w, true)
+            return _refill(slot, c, 1w)
         fi
 
-        return _allocate_large(size, 1w, true)
+        return _allocate_large(size, 1w)
     si
 
     // An allocation that never collects, or 0 where there is no memory.
     _allocate_for_c(size: word, atomic: word) -> word is
+        if _allocated > _limit then
+            _make_due()
+        fi
+
         if size > _LARGEST_CELL then
-            return _allocate_large(size, atomic, false)
+            return if _is_too_large(size) then 0w else _new_large(size, atomic) fi
         fi
 
         let c = int(read[ubyte](_class_of, int((size + 15w) >> 4)))
+        let slot = _slots + word(c * 64) + atomic * word(_SLOT_BYTES)
 
-        return _refill(_slots + word(c * 64) + atomic * word(_SLOT_BYTES), c, atomic, false)
+        // Once a collection is due, the cells C code leaves are kept from the
+        // program, so that its next allocation collects.
+        let list = if _every != 0 \/ _is_due then _HELD else _FREE fi
+        let cell = _swept_cell(slot, list)
+
+        return if cell != 0w then cell else _new_cell(slot, c, atomic, list) fi
     si
 
     /// Memory for C code, zeroed, that can hold references. It never
     /// collects, since the references C code holds are not recorded.
+    @no_allocate()
     allocate_for_c(size: word) -> word is
         let result = _allocate_for_c(size, 0w)
 
@@ -288,9 +310,11 @@ namespace Ghul.Internal.Collector is
     si
 
     /// The same, not zeroed, for memory that never holds a reference.
+    @no_allocate()
     allocate_atomic_for_c(size: word) -> word => _allocate_for_c(size, 1w)
 
     /// Memory for C code that is kept until `free` is called on it.
+    @no_allocate()
     allocate_kept(size: word) -> word is
         let result = allocate_for_c(size)
 
@@ -302,6 +326,7 @@ namespace Ghul.Internal.Collector is
     si
 
     /// Resizes memory C code was given. The old memory is reclaimed later.
+    @no_allocate()
     reallocate(memory: word, size: word) -> word is
         if memory == 0w then
             return allocate_for_c(size)
@@ -333,6 +358,7 @@ namespace Ghul.Internal.Collector is
     si
 
     /// Lets go of memory C code was given.
+    @no_allocate()
     free(memory: word) is
         let count = read[word](_kept, 0)
         let i mut = 0w
@@ -363,30 +389,59 @@ namespace Ghul.Internal.Collector is
         return copy
     si
 
-    // The next free cell, from a block not yet swept or a new one.
-    _refill(slot: word, c: int, atomic: word, can_collect: bool) -> word is
-        if can_collect then
-            if _every != 0 then
-                _countdown = _countdown - 1
+    // The next free cell where the list the program allocates from is empty.
+    _refill(slot: word, c: int, atomic: word) -> word is
+        _count_down()
 
-                if _countdown <= 0 then
-                    _countdown = _every
-                    _is_due = true
-                fi
-            fi
-
-            if _is_due then
-                _collect_and_finalize()
-            fi
-        elif _allocated > _limit then
-            _make_due()
+        if _is_due then
+            _collect_and_finalize()
         fi
 
-        // Once a collection is due, the cells C code leaves are kept from the
-        // program, so that its next allocation comes here.
-        let list = if _every != 0 \/ (_is_due /\ !can_collect) then _HELD else _FREE fi
+        let list = if _every != 0 then _HELD else _FREE fi
         let has_collected mut = false
+        let cell mut = _swept_cell(slot, list)
 
+        if cell == 0w /\ _allocated > _limit then
+            has_collected = true
+            _collect_and_finalize()
+            cell = _swept_cell(slot, list)
+        fi
+
+        if cell == 0w then
+            cell = _new_cell(slot, c, atomic, list)
+        fi
+
+        if cell == 0w /\ !has_collected then
+            _collect_and_finalize()
+            cell = _swept_cell(slot, list)
+
+            if cell == 0w then
+                cell = _new_cell(slot, c, atomic, list)
+            fi
+        fi
+
+        if cell == 0w then
+            _out_of_memory()
+        fi
+
+        return cell
+    si
+
+    // Makes a collection due at every nth allocation that comes here, where
+    // COLLECT_EVERY asks for it.
+    _count_down() is
+        if _every != 0 then
+            _countdown = _countdown - 1
+
+            if _countdown <= 0 then
+                _countdown = _every
+                _is_due = true
+            fi
+        fi
+    si
+
+    // A free cell from `list` or from a block not yet swept, or 0.
+    _swept_cell(slot: word, list: int) -> word is
         do
             let cell = read[word](slot, list)
 
@@ -397,42 +452,33 @@ namespace Ghul.Internal.Collector is
 
             let block = read[word](slot, _UNSWEPT)
 
-            if block != 0w then
-                write[word](slot, _UNSWEPT, read[word](block, _NEXT))
-                _sweep(slot, block, list)
-                continue
-            fi
-
-            if can_collect /\ !has_collected /\ _allocated > _limit then
-                has_collected = true
-                _collect_and_finalize()
-                continue
-            fi
-
-            let fresh = _take_blocks(1w)
-
-            if fresh != 0w then
-                let size = word(_size_of_class(c))
-                let cells = (_BLOCK - word(_MARKS) - 16w) / (size + 1w)
-
-                _start_block(fresh, size, cells, (word(_MARKS) + cells + 15w) / 16w * 16w, 1w, atomic)
-                _sweep(slot, fresh, list)
-                continue
-            fi
-
-            if !can_collect then
+            if block == 0w then
                 return 0w
             fi
 
-            if has_collected then
-                _out_of_memory()
-            fi
-
-            has_collected = true
-            _collect_and_finalize()
+            write[word](slot, _UNSWEPT, read[word](block, _NEXT))
+            _sweep(slot, block, list)
         od
 
         return 0w
+    si
+
+    // A cell from a new block, whose others go on `list`, or 0 where there is
+    // no memory for one.
+    _new_cell(slot: word, c: int, atomic: word, list: int) -> word is
+        let fresh = _take_blocks(1w)
+
+        if fresh == 0w then
+            return 0w
+        fi
+
+        let size = word(_size_of_class(c))
+        let cells = (_BLOCK - word(_MARKS) - 16w) / (size + 1w)
+
+        _start_block(fresh, size, cells, (word(_MARKS) + cells + 15w) / 16w * 16w, 1w, atomic)
+        _sweep(slot, fresh, list)
+
+        return _swept_cell(slot, list)
     si
 
     // Has the program's next allocation collect, by leaving it no free cells.
@@ -453,62 +499,51 @@ namespace Ghul.Internal.Collector is
         od
     si
 
-    _allocate_large(size: word, atomic: word, can_collect: bool) -> word is
-        // Sizes this large are a mistake or an attack, and overflow below.
-        if size < 0w \/ size > word(1L << 46) then
-            if can_collect then
-                _out_of_memory()
-            fi
+    // Sizes this large are a mistake or an attack, and overflow below.
+    _is_too_large(size: word) -> bool => size < 0w \/ size > word(1L << 46)
 
-            return 0w
+    _allocate_large(size: word, atomic: word) -> word is
+        if _is_too_large(size) then
+            _out_of_memory()
         fi
+
+        _count_down()
 
         let has_collected mut = false
 
-        if can_collect then
-            if _every != 0 then
-                _countdown = _countdown - 1
-
-                if _countdown <= 0 then
-                    _countdown = _every
-                    _is_due = true
-                fi
-            fi
-
-            if _is_due \/ _allocated > _limit then
-                has_collected = true
-                _collect_and_finalize()
-            fi
-        elif _allocated > _limit then
-            _make_due()
-        fi
-
-        let count = (size + 80w + _BLOCK - 1w) >> 16
-
-        do
-            let block = _take_blocks(count)
-
-            if block != 0w then
-                _start_block(block, (size + 15w) / 16w * 16w, 1w, 80w, count, atomic)
-                write[word](block, _NEXT, _large)
-                _large = block
-
-                return block + 80w
-            fi
-
-            if !can_collect then
-                return 0w
-            fi
-
-            if has_collected then
-                _out_of_memory()
-            fi
-
+        if _is_due \/ _allocated > _limit then
             has_collected = true
             _collect_and_finalize()
-        od
+        fi
 
-        return 0w
+        let object mut = _new_large(size, atomic)
+
+        if object == 0w /\ !has_collected then
+            _collect_and_finalize()
+            object = _new_large(size, atomic)
+        fi
+
+        if object == 0w then
+            _out_of_memory()
+        fi
+
+        return object
+    si
+
+    // An object too large for a cell, or 0 where there is no memory for one.
+    _new_large(size: word, atomic: word) -> word is
+        let count = (size + 80w + _BLOCK - 1w) >> 16
+        let block = _take_blocks(count)
+
+        if block == 0w then
+            return 0w
+        fi
+
+        _start_block(block, (size + 15w) / 16w * 16w, 1w, 80w, count, atomic)
+        write[word](block, _NEXT, _large)
+        _large = block
+
+        return block + 80w
     si
 
     _start_block(block: word, size: word, cells: word, first: word, span: word, atomic: word) is
@@ -796,8 +831,8 @@ namespace Ghul.Internal.Collector is
         write[word](slot, _SWEPT, block)
     si
 
-    // Which cell of `block` is `offset` bytes past its first. Written without
-    // a division, which could throw, and an exception is allocated.
+    // Which cell of `block` is `offset` bytes past its first. It multiplies
+    // by the inverse of the size, since a division takes longer.
     _cell_at(block: word, offset: word) -> word =>
         if read[word](block, _SPAN) > 1w then 0w
         else word((long(offset) * read[long](block, _INVERSE)) >> 32) fi
@@ -985,6 +1020,7 @@ namespace Ghul.Internal.Collector is
 
     /// Marks what the program can reach, and makes the rest free. Runs no
     /// finalizers.
+    @no_allocate()
     collect() is
         _is_due = false
         _live = 0w
@@ -1108,6 +1144,7 @@ namespace Ghul.Internal.Collector is
     /// Has `finalizer`, a function's address, called on `object` once nothing
     /// refers to it. It runs during a later allocation, on the program's one
     /// thread. It does not run if the program ends first.
+    @no_allocate()
     register_finalizer(object: word, finalizer: word) is
         _finalizers = _add_row(_finalizers, object, finalizer)
     si
@@ -1188,6 +1225,7 @@ namespace Ghul.Internal.Collector is
     si
 
     /// See `Ghul.GC.set_free_space_divisor`.
+    @no_allocate()
     set_free_space_divisor(divisor: int) is
         if divisor > 0 then
             _growth = word(1024 / divisor)
