@@ -1190,6 +1190,29 @@ namespace Ghul.Internal.Collector is
         _mark_rows(_ready, _next_ready)
     si
 
+    // Marks the cells on the lists allocation takes from, so that the sweep
+    // passes over them and the lists stay as they are. A free cell isn't
+    // scanned and doesn't count as live.
+    _mark_free_cells(slots: word) is
+        let slot mut = slots
+        let end = slots + word(_CLASSES * 64)
+
+        while slot < end do
+            let cell mut = read[word](slot, _FREE)
+
+            while cell != 0w do
+                let block = _block_of(cell)
+                let index = _cell_at(block, cell - block - read[word](block, _FIRST))
+
+                write[ubyte](block + index, _MARKS, 1ub)
+                write[word](block, _MARKED, read[word](block, _MARKED) + 1w)
+                cell = read[word](cell, 0)
+            od
+
+            slot = slot + word(_SLOT_BYTES)
+        od
+    si
+
     /// Marks what the program can reach, and makes the rest free. Runs no
     /// finalizers.
     @no_allocate()
@@ -1218,6 +1241,7 @@ namespace Ghul.Internal.Collector is
             slot = slot + word(_SLOT_BYTES)
         od
 
+        _mark_free_cells(_slots)
         _mark_roots()
         _find_ready()
 
@@ -1226,7 +1250,6 @@ namespace Ghul.Internal.Collector is
         while slot < end do
             let block mut = read[word](slot, _SWEPT)
 
-            write[word](slot, _FREE, 0w)
             write[word](slot, _HELD, 0w)
             write[word](slot, _SWEPT, 0w)
             write[word](slot, _UNSWEPT, 0w)
