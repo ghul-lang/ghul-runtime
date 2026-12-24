@@ -132,6 +132,7 @@ namespace Ghul.Internal.Collector is
     _allocated: word       // of those, since the last collection
     _limit: word           // how many before the next
     _first_limit: word     // how many before the first
+    _most: word            // bytes the system lets the process have
     _live: word            // bytes the last mark found
     _growth: word          // how far past what is live to let the heap grow, in 1024ths
 
@@ -248,20 +249,27 @@ namespace Ghul.Internal.Collector is
     // A quarter of the memory the process can have, from 2 MiB to 32 MiB.
     _read_first_limit() -> word is
         let result mut = word(32 << 20)
+
+        _most = word(1L << 62)
+
         let i mut = 0
 
         while i < 2 do
             // RLIMIT_DATA, then RLIMIT_AS. One with no limit reads as -1.
             if _getrlimit(if i == 0 then 2 else 9 fi, _scratch) == 0 then
-                let quarter = read[word](_scratch, 0) >> 2
+                let most = read[word](_scratch, 0)
 
-                if quarter >= 0w /\ quarter < result then
-                    result = quarter
+                if most >= 0w /\ most < _most then
+                    _most = most
                 fi
             fi
 
             i = i + 1
         od
+
+        if _most >> 2 < result then
+            result = _most >> 2
+        fi
 
         return if result < word(2 << 20) then word(2 << 20) else (result >> 16) << 16 fi
     si
@@ -1240,10 +1248,12 @@ namespace Ghul.Internal.Collector is
 
         // Room for what is live and its growth, less what the heap already has.
         // Free cells of other sizes can take up most of that, so at least half
-        // the growth is allowed.
+        // the growth is allowed. But that leaves objects spread over more
+        // blocks, so not once the heap is half of what the process can have.
         let growth = (_live >> 10) * _growth
         let room = _live + growth + (_first_limit >> 1) - _in_use
-        let least = (_first_limit >> 3) + (growth >> 1)
+        let is_small = _in_use + (growth >> 1) < _most >> 1
+        let least = (_first_limit >> 3) + if is_small then growth >> 1 else 0w fi
 
         _limit = if room > least then room else least fi
     si
