@@ -122,6 +122,8 @@ let text = Json.write(doc)
 
 A number keeps all its digits. It is a `Json.Value.NUMBER`, which holds a `double`, unless a `double` would change it: `9007199254740993`, one past the last whole number a `double` can count to, is a `Json.Value.EXACT_NUMBER`, which holds the number's text. `Json.as_long`, `as_ulong`, `as_bigint` and, on .NET, `as_decimal` read either exactly, and `as_number` reads either as the nearest `double`.
 
+`Json.to_json` writes an enum as its member's name, and `Json.from_json` reads one from its name or its number.
+
 ### Processes and the environment - `Process`, `Ghul.Environment`
 
 `Process.run` runs a program and answers a future of a `Ghul.Result`: `OK` with the program's exit code and everything it wrote, whatever the exit code, or `ERROR` with an `IO.Error` saying why it could not start. `IO.Error` is the one failure type of `IO`, `Net` and `Process`, and each library area's failures implement `Ghul.Error`. `Ghul.Environment`, the type of an `entry` function's `env` parameter, is a live view of the process environment that can also end the process with `exit`.

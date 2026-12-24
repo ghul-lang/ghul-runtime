@@ -1,0 +1,62 @@
+// An enum written as JSON and read back, alone, as a member, in a list and as
+// an optional.
+
+use default
+
+enum Color is
+    RED = 3,
+    GREEN = 7,
+    BLUE = 0,
+si
+
+class Car is
+    color: Color public
+    spare: Color? public
+    trim: LIST[Color] public
+
+    init() is
+        trim = LIST[Color]()
+    si
+si
+
+read(text: string) -> object => Json.from_json(Json.parse(text), typeof Color)!
+
+refuse(text: string) is
+    try
+        write_line("not refused: {read(text)}")
+    catch e: Ghul.Exception
+        write_line("refused: {e.message}")
+    yrt
+si
+
+round_trip(spare: Color?) is
+    let car = Car()
+    car.color = Color.GREEN
+    car.spare = spare
+    car.trim.add(Color.RED)
+    car.trim.add(Color.BLUE)
+
+    let text = Json.write(Json.to_json(car))
+    let back = cast Car?(Json.from_json(Json.parse(text), typeof Car))!
+
+    write_line(text)
+    write_line("{back.color} {back.spare} {back.trim}")
+si
+
+for color in [Color.RED, Color.GREEN, Color.BLUE] do
+    let text = Json.write(Json.to_json(color))
+    write_line("{text} {read(text)}")
+od
+
+// A value that is no member's has only its number.
+write_line(Json.write(Json.to_json(cast Color(9))))
+
+round_trip(Color.BLUE)
+round_trip(null)
+
+// Either form is read.
+write_line("{read("\"GREEN\"")} {read("7")} {read("0")}")
+
+for text in ["\"green\"", "\"PURPLE\"", "\"\"", "7.5", "true", "[]"] do
+    refuse(text)
+od

@@ -27,6 +27,8 @@ namespace Json is
     /// Every number type gives a number with all its digits: NUMBER, or
     /// EXACT_NUMBER for a `long`, `ulong`, `word`, `uword`, `bigint` or
     /// `decimal` that a `double` would change. A `char` gives a string.
+    /// An enum gives its member's name, as a string, or a number where its
+    /// value is no member's.
     ///
     /// - value: the value to convert, read through its own runtime type
     to_json(value: object?) -> Value static is
@@ -49,6 +51,11 @@ namespace Json is
         fi
 
         let type = value.get_type()
+
+        if type.is_enum then
+            return _enum_value(value)
+        fi
+
         let fields = LIST[KeyValuePair[string, Value]]()
 
         if type.is_defined(typeof Ghul.Internal.VARIANT_ATTRIBUTE, false) then
@@ -60,6 +67,29 @@ namespace Json is
         od
 
         return Value.OBJECT(fields)
+    si
+
+    // The JSON value for `value`, a value of an enum. Its text is a member's
+    // name, several for flags that combine, or its number.
+    _enum_value(value: object) -> Value static is
+        let text = "{value}"
+
+        return if _NUMBERS.is_number(text) then _NUMBERS.of_text(text) else Value.STRING(text) fi
+    si
+
+    // The value of the enum `type` that `json` holds, as a member's name or
+    // as a number.
+    _read_enum(json: Value, type: Ghul.Type) -> object static is
+        try
+            if let name = as_string(json) then
+                return Ghul.Enum.parse(type, name)
+            elif let number = as_long(json) then
+                return Ghul.Enum.to_object(type, number)
+            fi
+        catch e: Ghul.ArgumentException
+        yrt
+
+        throw Ghul.Exception("{write(json)} is not a value of {type.name}")
     si
 
     // The JSON value for `value` where it is a scalar, and otherwise null.
@@ -230,7 +260,9 @@ namespace Json is
     /// A number is read exactly into every type but `double` and `single`,
     /// which round it, and `decimal`, which rounds past its 28 digits or so.
     /// A number outside the range of the type throws, and a fraction read
-    /// into a whole number type is dropped.
+    /// into a whole number type is dropped. An enum is read from a member's
+    /// name or from its number, and throws where it is neither; off .NET, so
+    /// does a number that isn't a member's.
     ///
     /// - json: the JSON value to read
     /// - type: the type to build
@@ -255,6 +287,10 @@ namespace Json is
 
         if !(target =~ type) then
             return from_json(json, target)
+        fi
+
+        if target.is_enum then
+            return _read_enum(json, target)
         fi
 
         if target.is_defined(typeof Ghul.Internal.UNION_ATTRIBUTE, false) then
