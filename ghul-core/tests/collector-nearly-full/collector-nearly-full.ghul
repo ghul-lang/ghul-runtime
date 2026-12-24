@@ -1,0 +1,65 @@
+// Runs itself again under a limit on its memory, with little to spare over
+// what it needs. It works in phases, and each keeps a tenth of its arrays, all
+// of one size. The next phase can't use the free memory between them, so the
+// collector has to collect often enough to leave little of it.
+
+use default
+
+phase(kept: LIST[long[]], size: int) is
+    for i in 0..(4 << 20) / (size * 8) * 10 do
+        let one = repeat(long(i), size) |> ARRAY()
+
+        if i % 10 == 0 then
+            kept.add(one)
+        fi
+    od
+si
+
+run() is
+    // Collects more often than it does by default, as the compiler does.
+    Ghul.GC.set_free_space_divisor(2)
+
+    let kept = LIST[long[]]()
+
+    for i in 0..4 do
+        phase(kept, 4 + i * 9)
+    od
+
+    write_line("kept {kept.count}")
+si
+
+@extern("", "setrlimit")
+set_limit(resource: int, limit: word) -> int
+
+@extern("", "strdup")
+duplicate(text: string) -> word
+
+@extern("", "execv")
+become(path: string, arguments: word) -> int
+
+@extern("", "calloc")
+allocate(count: word, size: word) -> word
+
+// Replaces this program with one that has `megabytes` of memory.
+restart(megabytes: long) is
+    let limit = allocate(2w, 8w)
+    let arguments = allocate(3w, 8w)
+
+    Ghul.Interop.write[word](arguments, 0, duplicate("limited"))
+    Ghul.Interop.write[word](arguments, 8, duplicate("run"))
+
+    // The soft limit and the hard one.
+    Ghul.Interop.write[long](limit, 0, megabytes << 20)
+    Ghul.Interop.write[long](limit, 8, megabytes << 20)
+
+    // 9 is RLIMIT_AS.
+    set_limit(9, limit)
+    become("/proc/self/exe", arguments)
+    write_line("can't start again")
+si
+
+if Ghul.ENVIRONMENT.arguments.count == 0 then
+    restart(82L)
+else
+    run()
+fi
