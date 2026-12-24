@@ -4,9 +4,9 @@
 // chooses `ghul`. A build that uses another collector leaves this out.
 //
 // It marks from the roots and sweeps, on one thread, and never moves an
-// object. The roots are the program's globals and the frames ghul-llvm adds
-// to its functions, so the machine stack is not scanned. An address inside an
-// object keeps the object.
+// object. The roots are the program's globals and every word on the stack,
+// whatever it is for: a word that looks like an address inside an object, or
+// on the stack just past one, keeps the object.
 //
 // Memory is taken from the system in blocks of 64 KiB. A block holds cells of
 // one size, or is the first of the run of blocks one large object takes. It
@@ -50,8 +50,15 @@ namespace Ghul.Internal.Collector is
     @extern("", "$ghul_root_count")
     _root_count() -> word
 
-    @extern("", "$ghul_root_frame")
-    _root_frame() -> word
+    // The lowest address of the stack to read. ghul-llvm has the function that
+    // calls this save the registers in its own frame first, so call it only
+    // where the stack is read.
+    @extern("", "$ghul_stack_low")
+    _stack_low() -> word
+
+    // The address after the first word put on the stack, or 0 if not known.
+    @extern("", "$libghul_stack_high")
+    _stack_high() -> word
 
     // Calls the finalizer at the first address on the object at the second.
     @extern("", "$ghul_run_finalizer")
@@ -140,13 +147,14 @@ namespace Ghul.Internal.Collector is
     _has_overflowed: bool  // an object was marked and there was no room to keep it
 
     _main_thread: word
+    _main_stack: word      // the address after its first word
 
     // Tables of two words a row: see _new_table. Between calls there is room
     // in _finalizers for one more row, and in _ready for that row and all of
     // the others, so a collection never needs memory for either.
     _finalizers: word      // an object, and its finalizer
     _ready: word           // the same, for those to be run
-    _kept: word            // memory C keeps without the frames showing it
+    _kept: word            // memory C keeps where no scan finds it
     _next_ready: word
     _is_finalizing: bool
 
@@ -194,6 +202,11 @@ namespace Ghul.Internal.Collector is
         _limit = _first_limit
         _growth = 1024w
         _main_thread = _this_thread()
+        _main_stack = _stack_high()
+
+        if _main_stack == 0w then
+            _out_of_memory()
+        fi
 
         let stack = _first_limit >> 5
 
@@ -338,7 +351,7 @@ namespace Ghul.Internal.Collector is
     si
 
     /// Memory for C code, zeroed, that can hold references. It never
-    /// collects, since the references C code holds are not recorded.
+    /// collects, since C code can hold references where no scan finds them.
     @no_allocate()
     allocate_for_c(size: word) -> word is
         let result = _allocate_for_c(size, 0w)
@@ -1049,16 +1062,26 @@ namespace Ghul.Internal.Collector is
             i = i + 1w
         od
 
-        let frame mut = _root_frame()
-
-        while frame != 0w do
-            _mark_words(frame + 16w, read[word](frame, 8))
-            _drain()
-            frame = read[word](frame, 0)
-        od
+        _mark_stack()
 
         _mark_rows(_kept, 0w)
         _mark_rows(_ready, _next_ready)
+    si
+
+    // Optimized code can keep only the address just past an object, which can
+    // also be where the next one starts, so each word counts for both.
+    _mark_stack() is
+        let at mut = _stack_low()
+
+        while at < _main_stack do
+            let value = read[word](at, 0)
+
+            _mark(value)
+            _mark(value - 1w)
+            _drain()
+
+            at = at + 8w
+        od
     si
 
     _mark_rows(table: word, from: word) is
@@ -1376,8 +1399,8 @@ namespace Ghul.Internal.Collector is
     after_fork() is si
 
     /// Until `release`, nothing is collected. libghul makes the exception for
-    /// a read through null between the two, while the functions that led to
-    /// the read hold references they had no reason to record.
+    /// a read through null between the two, when the registers the read was
+    /// made with might not be on the stack.
     hold() is
         _holds = _holds + 1
     si
