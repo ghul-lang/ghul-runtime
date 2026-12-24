@@ -1,0 +1,9 @@
+{
+    "name": "collector-small-limit",
+    "targets": ["llvm"],
+    "sources": ["*.ghul"],
+    "native": { "collector": "ghul" },
+    "dependencies": {
+        "ghul-runtime": { "path": "../../.." }
+    }
+}

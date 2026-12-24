@@ -1,0 +1,93 @@
+// Runs itself again under a limit on its memory, and there allocates many
+// times what the limit allows. The collector has to free what is dropped in
+// time, and can't need memory of its own when there is none left.
+
+use default
+
+// 160 MB in small arrays.
+garbage() is
+    let total mut = 0L
+
+    for i in 0..200000 do
+        total = total + (repeat(1L, 100) |> ARRAY()).count
+    od
+
+    write_line("garbage {total}")
+si
+
+// 200,000 closed files. Each has a finalizer, so the collector keeps a list
+// of them, which grows until it collects.
+finalized() is
+    let size mut = 0L
+
+    for i in 0..200000 do
+        let file = IO.File.open_read("/dev/null")
+
+        size = size + file.length
+        file.dispose()
+    od
+
+    write_line("finalized {size}")
+si
+
+// One array that refers to many small ones, so that marking it finds them all
+// at once, kept while garbage is made.
+wide() is
+    let all = [[i] |> LIST() for i in 0..40000] |> ARRAY()
+    let sum mut = 0L
+
+    garbage()
+
+    for one in all do
+        sum = sum + one[0]
+    od
+
+    write_line("wide {sum}")
+si
+
+@extern("", "setrlimit")
+set_limit(resource: int, limit: word) -> int
+
+@extern("", "strdup")
+duplicate(text: string) -> word
+
+@extern("", "execv")
+become(path: string, arguments: word) -> int
+
+@extern("", "calloc")
+allocate(count: word, size: word) -> word
+
+// Replaces this program with one that runs `jobs` and has `megabytes` of memory.
+restart(megabytes: long, jobs: string[]) is
+    let limit = allocate(2w, 8w)
+    let arguments = allocate(word(jobs.count + 2), 8w)
+
+    Ghul.Interop.write[word](arguments, 0, duplicate("limited"))
+
+    for (i, job) in jobs |> index() do
+        Ghul.Interop.write[word](arguments, (i + 1) * 8, duplicate(job))
+    od
+
+    // The soft limit and the hard one.
+    Ghul.Interop.write[long](limit, 0, megabytes << 20)
+    Ghul.Interop.write[long](limit, 8, megabytes << 20)
+
+    // 9 is RLIMIT_AS.
+    set_limit(9, limit)
+    become("/proc/self/exe", arguments)
+    write_line("can't start again")
+si
+
+let jobs = Ghul.ENVIRONMENT.arguments
+
+if jobs.count == 0 then
+    restart(10L, ["garbage", "finalized", "wide"])
+fi
+
+for job in jobs do
+    case job
+    when "garbage" then garbage()
+    when "finalized" then finalized()
+    else wide()
+    esac
+od

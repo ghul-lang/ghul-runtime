@@ -39,6 +39,11 @@ namespace Ghul.Internal.Collector is
     @extern("", "getenv")
     _getenv(name: word) -> word
 
+    // Fills in a limit of the process's: 0 where it can.
+    @no_allocate()
+    @extern("", "getrlimit")
+    _getrlimit(resource: int, limit: word) -> int
+
     @extern("", "$ghul_root_table")
     _root_table() -> word
 
@@ -114,6 +119,7 @@ namespace Ghul.Internal.Collector is
     _in_use: word          // bytes in blocks that are not in a free run
     _allocated: word       // of those, since the last collection
     _limit: word           // how many before the next
+    _first_limit: word     // how many before the first
     _live: word            // bytes the last mark found
     _growth: word          // how far past what is live to let the heap grow, in 1024ths
 
@@ -131,10 +137,13 @@ namespace Ghul.Internal.Collector is
     _stack: word
     _stack_top: word
     _stack_end: word
+    _has_overflowed: bool  // an object was marked and there was no room to keep it
 
     _main_thread: word
 
-    // Tables of two words a row: see _add_row.
+    // Tables of two words a row: see _new_table. Between calls there is room
+    // in _finalizers for one more row, and in _ready for that row and all of
+    // the others, so a collection never needs memory for either.
     _finalizers: word      // an object, and its finalizer
     _ready: word           // the same, for those to be run
     _kept: word            // memory C keeps without the frames showing it
@@ -181,15 +190,23 @@ namespace Ghul.Internal.Collector is
         _class_of = _slots + 4096w
         _free_runs = _slots + 6144w
         _regions = _map_or_fail(262144w)
-        _stack = _map_or_fail(1048576w)
-        _stack_end = _stack + 1048576w
-        _limit = word(32 << 20)
+        _first_limit = _read_first_limit()
+        _limit = _first_limit
         _growth = 1024w
         _main_thread = _this_thread()
 
-        _finalizers = _new_table()
-        _ready = _new_table()
-        _kept = _new_table()
+        let stack = _first_limit >> 5
+
+        _stack = _map_or_fail(stack)
+        _stack_end = _stack + stack
+
+        _finalizers = _new_table(1w)
+        _ready = _new_table(1w)
+        _kept = _new_table(1w)
+
+        if _finalizers == 0w \/ _ready == 0w \/ _kept == 0w then
+            _out_of_memory()
+        fi
 
         let c mut = 0
         let units mut = 0
@@ -207,10 +224,34 @@ namespace Ghul.Internal.Collector is
         _countdown = _every
     si
 
+    // Memory for a few words, in the part of the first mapping nothing uses.
+    _scratch: word => _slots + 3072w
+
+    // A quarter of the memory the process can have, from 2 MiB to 32 MiB.
+    _read_first_limit() -> word is
+        let result mut = word(32 << 20)
+        let i mut = 0
+
+        while i < 2 do
+            // RLIMIT_DATA, then RLIMIT_AS. One with no limit reads as -1.
+            if _getrlimit(if i == 0 then 2 else 9 fi, _scratch) == 0 then
+                let quarter = read[word](_scratch, 0) >> 2
+
+                if quarter >= 0w /\ quarter < result then
+                    result = quarter
+                fi
+            fi
+
+            i = i + 1
+        od
+
+        return if result < word(2 << 20) then word(2 << 20) else (result >> 16) << 16 fi
+    si
+
     // COLLECT_EVERY's value, or 0. Its name is spelled out in memory of the
     // collector's own, since text would be an object.
     _read_every() -> int is
-        let name = _stack
+        let name = _scratch
 
         write[long](name, 0, 0x5F5443454C4C4F43L)   // "COLLECT_"
         write[long](name, 8, 0x5952455645L)         // "EVERY"
@@ -316,10 +357,20 @@ namespace Ghul.Internal.Collector is
     /// Memory for C code that is kept until `free` is called on it.
     @no_allocate()
     allocate_kept(size: word) -> word is
+        if _is_full(_kept) then
+            let larger = _larger(_kept)
+
+            if larger == 0w then
+                return 0w
+            fi
+
+            _kept = larger
+        fi
+
         let result = allocate_for_c(size)
 
         if result != 0w then
-            _kept = _add_row(_kept, result, 0w)
+            _add_row(_kept, result, 0w)
         fi
 
         return result
@@ -398,11 +449,9 @@ namespace Ghul.Internal.Collector is
         fi
 
         let list = if _every != 0 then _HELD else _FREE fi
-        let has_collected mut = false
         let cell mut = _swept_cell(slot, list)
 
         if cell == 0w /\ _allocated > _limit then
-            has_collected = true
             _collect_and_finalize()
             cell = _swept_cell(slot, list)
         fi
@@ -411,8 +460,8 @@ namespace Ghul.Internal.Collector is
             cell = _new_cell(slot, c, atomic, list)
         fi
 
-        if cell == 0w /\ !has_collected then
-            _collect_and_finalize()
+        if cell == 0w then
+            _collect_all()
             cell = _swept_cell(slot, list)
 
             if cell == 0w then
@@ -509,17 +558,14 @@ namespace Ghul.Internal.Collector is
 
         _count_down()
 
-        let has_collected mut = false
-
         if _is_due \/ _allocated > _limit then
-            has_collected = true
             _collect_and_finalize()
         fi
 
         let object mut = _new_large(size, atomic)
 
-        if object == 0w /\ !has_collected then
-            _collect_and_finalize()
+        if object == 0w then
+            _collect_all()
             object = _new_large(size, atomic)
         fi
 
@@ -758,7 +804,14 @@ namespace Ghul.Internal.Collector is
 
         while region <= (end - 1w) >> 32 do
             if read[word](_regions + region * 8w, 0) == 0w then
-                write[word](_regions + region * 8w, 0, _map_or_fail(524288w))
+                let table = _map(524288w)
+
+                if table == 0w then
+                    _munmap(mapped, bytes)
+                    return 0w
+                fi
+
+                write[word](_regions + region * 8w, 0, table)
             fi
 
             region = region + 1w
@@ -879,8 +932,9 @@ namespace Ghul.Internal.Collector is
         _live = _live + size
 
         if read[word](block, _ATOMIC) == 0w then
-            if _stack_top == _stack_end then
-                _grow_stack()
+            if _stack_top == _stack_end /\ !_grow_stack() then
+                _has_overflowed = true
+                return
             fi
 
             write[word](_stack_top, 0, block + read[word](block, _FIRST) + index * size)
@@ -889,9 +943,15 @@ namespace Ghul.Internal.Collector is
         fi
     si
 
-    _grow_stack() is
+    // Doubles the stack of objects to scan, or answers false where there is no
+    // memory for it.
+    _grow_stack() -> bool is
         let bytes = _stack_end - _stack
-        let larger = _map_or_fail(bytes * 2w)
+        let larger = _map(bytes * 2w)
+
+        if larger == 0w then
+            return false
+        fi
 
         _copy(_stack, larger, bytes)
         _munmap(_stack, bytes)
@@ -899,6 +959,8 @@ namespace Ghul.Internal.Collector is
         _stack = larger
         _stack_top = larger + bytes
         _stack_end = larger + bytes * 2w
+
+        return true
     si
 
     _mark_words(from: word, count: word) is
@@ -913,10 +975,59 @@ namespace Ghul.Internal.Collector is
 
     // Scans every object marked and not yet scanned.
     _drain() is
+        _scan_stack()
+
+        // An object there was no room for is marked, so what it refers to is
+        // found by scanning everything marked again. Each time round marks
+        // more objects or is the last.
+        while _has_overflowed do
+            _has_overflowed = false
+            _scan_marked()
+        od
+    si
+
+    _scan_stack() is
         while _stack_top != _stack do
             _stack_top = _stack_top - 16w
 
             _mark_words(read[word](_stack_top, 0), read[word](_stack_top, 8) >> 3)
+        od
+    si
+
+    // Scans every marked object. All blocks of cells are in the lists of swept
+    // ones while a collection marks.
+    _scan_marked() is
+        let slot mut = _slots
+        let end = _slots + word(_CLASSES * 64)
+
+        while slot < end do
+            _scan_marked_in(read[word](slot, _SWEPT))
+            slot = slot + word(_SLOT_BYTES)
+        od
+
+        _scan_marked_in(_large)
+    si
+
+    _scan_marked_in(list: word) is
+        let block mut = list
+
+        while block != 0w do
+            if read[word](block, _ATOMIC) == 0w /\ read[word](block, _MARKED) != 0w then
+                let size = read[word](block, _SIZE)
+                let cells = read[word](block, _CELLS)
+                let i mut = 0w
+
+                while i < cells do
+                    if read[ubyte](block + i, _MARKS) != 0ub then
+                        _mark_words(block + read[word](block, _FIRST) + i * size, size >> 3)
+                        _scan_stack()
+                    fi
+
+                    i = i + 1w
+                od
+            fi
+
+            block = read[word](block, _NEXT)
         od
     si
 
@@ -1008,7 +1119,7 @@ namespace Ghul.Internal.Collector is
                 write[word](to, 8, finalizer)
                 left = left + 1w
             else
-                _ready = _add_row(_ready, object, finalizer)
+                _add_row(_ready, object, finalizer)
             fi
 
             i = i + 1w
@@ -1100,53 +1211,106 @@ namespace Ghul.Internal.Collector is
         _allocated = 0w
 
         // Room for what is live and its growth, less what the heap already has.
-        let room = _live + (_live >> 10) * _growth + word(16 << 20) - _in_use
-        let least = word(4 << 20)
+        let room = _live + (_live >> 10) * _growth + (_first_limit >> 1) - _in_use
+        let least = _first_limit >> 3
 
         _limit = if room > least then room else least fi
     si
 
     // --- Finalizers --------------------------------------------------------
 
-    // A table has a count and a capacity, then its rows.
-    _new_table() -> word is
-        let table = _map_or_fail(_BLOCK)
+    // A table has a count and a capacity, then its rows. It is the one object
+    // of a run of blocks that isn't in the list of large ones, so no
+    // collection frees it, and it has no cells, so none marks it. This is a
+    // table of `blocks` blocks, or 0 where there is no memory for one.
+    _new_table(blocks: word) -> word is
+        let block = _take_blocks(blocks)
 
-        write[word](table, 8, (_BLOCK >> 4) - 1w)
+        if block == 0w then
+            return 0w
+        fi
 
-        return table
+        let size = blocks * _BLOCK - 80w
+
+        _start_block(block, size, 0w, 80w, blocks, 1w)
+        write[word](block + 80w, 0, 0w)
+        write[word](block + 80w, 8, (size >> 4) - 1w)
+
+        return block + 80w
     si
 
     _row(table: word, index: word) -> word => table + 16w + index * 16w
 
-    // Adds a row, and answers the table, which moves as it grows.
-    _add_row(table: word, first: word, second: word) -> word is
+    _is_full(table: word) -> bool => read[word](table, 0) == read[word](table, 8)
+
+    // Adds a row to a table that has room for it.
+    _add_row(table: word, first: word, second: word) is
         let count = read[word](table, 0)
-        let capacity = read[word](table, 8)
-        let result mut = table
 
-        if count == capacity then
-            let bytes = (capacity + 1w) * 16w
+        write[word](_row(table, count), 0, first)
+        write[word](_row(table, count), 8, second)
+        write[word](table, 0, count + 1w)
+    si
 
-            result = _map_or_fail(bytes * 2w)
-            _copy(table, result, bytes)
-            write[word](result, 8, (bytes >> 3) - 1w)
-            _munmap(table, bytes)
+    // A copy of `table` twice as long, which replaces it, or 0 where there is
+    // no memory for one.
+    _larger(table: word) -> word is
+        let block = _block_of(table)
+        let result = _new_table(read[word](block, _SPAN) * 2w)
+
+        if result != 0w then
+            let count = read[word](table, 0)
+
+            _copy(_row(table, 0w), _row(result, 0w), count * 16w)
+            write[word](result, 0, count)
+            _release(block)
         fi
-
-        write[word](_row(result, count), 0, first)
-        write[word](_row(result, count), 8, second)
-        write[word](result, 0, count + 1w)
 
         return result
     si
 
+    // Has the room in _finalizers and _ready there must be between calls, or
+    // answers false where there is no memory for it.
+    @no_allocate()
+    _make_room() -> bool is
+        while _is_full(_finalizers) do
+            let larger = _larger(_finalizers)
+
+            if larger == 0w then
+                return false
+            fi
+
+            _finalizers = larger
+        od
+
+        while read[word](_finalizers, 0) + read[word](_ready, 0) >= read[word](_ready, 8) do
+            let larger = _larger(_ready)
+
+            if larger == 0w then
+                return false
+            fi
+
+            _ready = larger
+        od
+
+        return true
+    si
+
     /// Has `finalizer`, a function's address, called on `object` once nothing
     /// refers to it. It runs during a later allocation, on the program's one
-    /// thread. It does not run if the program ends first.
-    @no_allocate()
+    /// thread. It does not run if the program ends first. This can collect, as
+    /// an allocation can.
     register_finalizer(object: word, finalizer: word) is
-        _finalizers = _add_row(_finalizers, object, finalizer)
+        _add_row(_finalizers, object, finalizer)
+
+        if !_make_room() then
+            // The finalizers this runs leave their rows free.
+            _collect_all()
+
+            if !_make_room() then
+                _out_of_memory()
+            fi
+        fi
     si
 
     _collect_and_finalize() is
@@ -1180,6 +1344,17 @@ namespace Ghul.Internal.Collector is
         finally
             _is_finalizing = false
         yrt
+    si
+
+    // Frees all it can, before giving up for want of memory. An object with a
+    // finalizer, and what it refers to, are only freed by the collection after
+    // the one that runs it.
+    _collect_all() is
+        _collect_and_finalize()
+
+        if _holds == 0 then
+            collect()
+        fi
     si
 
     // --- What else a program and libghul ask -------------------------------
