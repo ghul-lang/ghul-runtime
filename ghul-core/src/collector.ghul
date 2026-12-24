@@ -135,6 +135,7 @@ namespace Ghul.Internal.Collector is
     _most: word            // bytes the system lets the process have
     _live: word            // bytes the last mark found
     _growth: word          // how far past what is live to let the heap grow, in 1024ths
+    _target: word          // bytes in use before the heap has to be collected, or 0
 
     // A collection C code would have started, had its own references been
     // recorded. The program's next allocation runs it.
@@ -207,6 +208,8 @@ namespace Ghul.Internal.Collector is
         _first_limit = _read_first_limit()
         _limit = _first_limit
         _growth = 1024w
+        _target = word(_read_target()) << 20
+        _raise_limit()
         _main_thread = _this_thread()
         _main_stack = _stack_high()
 
@@ -274,15 +277,30 @@ namespace Ghul.Internal.Collector is
         return if result < word(2 << 20) then word(2 << 20) else (result >> 16) << 16 fi
     si
 
-    // COLLECT_EVERY's value, or 0. Its name is spelled out in memory of the
-    // collector's own, since text would be an object.
+    // The names of these variables are spelled out in memory of the collector's
+    // own, since text would be an object.
+
+    // COLLECT_EVERY's value, or 0.
     _read_every() -> int is
-        let name = _scratch
+        write[long](_scratch, 0, 0x5F5443454C4C4F43L)   // "COLLECT_"
+        write[long](_scratch, 8, 0x5952455645L)         // "EVERY"
 
-        write[long](name, 0, 0x5F5443454C4C4F43L)   // "COLLECT_"
-        write[long](name, 8, 0x5952455645L)         // "EVERY"
+        return _read_variable()
+    si
 
-        let text = _getenv(name)
+    // GHUL_HEAP_TARGET_MB's value, or 0. Until this many megabytes of the heap
+    // are in use, only running out of memory or an explicit request collects.
+    _read_target() -> int is
+        write[long](_scratch, 0, 0x4145485F4C554847L)   // "GHUL_HEA"
+        write[long](_scratch, 8, 0x5445475241545F50L)   // "P_TARGET"
+        write[long](_scratch, 16, 0x424D5FL)            // "_MB"
+
+        return _read_variable()
+    si
+
+    // The number in the environment variable whose name is at _scratch, or 0.
+    _read_variable() -> int is
+        let text = _getenv(_scratch)
         let result mut = 0
 
         if text != 0w then
@@ -301,6 +319,13 @@ namespace Ghul.Internal.Collector is
         fi
 
         return result
+    si
+
+    // Lets the heap grow to the target before the next collection.
+    _raise_limit() is
+        if _target - _in_use > _limit then
+            _limit = _target - _in_use
+        fi
     si
 
     // --- Allocation ------------------------------------------------------
@@ -1256,6 +1281,7 @@ namespace Ghul.Internal.Collector is
         let least = (_first_limit >> 3) + if is_small then growth >> 1 else 0w fi
 
         _limit = if room > least then room else least fi
+        _raise_limit()
     si
 
     // --- Finalizers --------------------------------------------------------
