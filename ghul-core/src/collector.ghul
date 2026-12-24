@@ -1249,10 +1249,10 @@ namespace Ghul.Internal.Collector is
         // Room for what is live and its growth, less what the heap already has.
         // Free cells of other sizes can take up most of that, so at least half
         // the growth is allowed. But that leaves objects spread over more
-        // blocks, so not once the heap is half of what the process can have.
+        // blocks, so not once the heap is a quarter of what the process can have.
         let growth = (_live >> 10) * _growth
         let room = _live + growth + (_first_limit >> 1) - _in_use
-        let is_small = _in_use + (growth >> 1) < _most >> 1
+        let is_small = _in_use + (growth >> 1) < _most >> 2
         let least = (_first_limit >> 3) + if is_small then growth >> 1 else 0w fi
 
         _limit = if room > least then room else least fi
