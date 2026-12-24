@@ -8,6 +8,11 @@
 // whatever it is for: a word that looks like an address inside an object, or
 // on the stack just past one, keeps the object.
 //
+// An object that optimized code holds only by an address outside it isn't
+// found, and is freed while it is still in use. LLVM can leave a loop with
+// only an address before the object it reads. Boehm's collector frees the same
+// objects. `build/scan-gap.sh` in ghul-llvm counts where it could happen.
+//
 // Memory is taken from the system in blocks of 64 KiB. A block holds cells of
 // one size, or is the first of the run of blocks one large object takes. It
 // starts with a header, then a byte for each cell that says whether the cell
