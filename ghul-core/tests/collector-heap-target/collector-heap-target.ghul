@@ -1,0 +1,84 @@
+// Runs itself again with GHUL_HEAP_TARGET_MB set, and without. With it, the heap
+// grows to the target before anything is collected, and no further.
+
+use default
+
+let megabyte = 1048576L
+
+// The latest array, kept so that the compiler can't leave the arrays out.
+last: ARRAY[long]?
+
+// Drops `megabytes` of small arrays, and gives the most the heap had.
+drop(megabytes: int) -> long is
+    let most mut = 0L
+
+    for i in 0..megabytes do
+        for j in 0..1024 do
+            last = repeat(1L, 124) |> ARRAY()
+        od
+
+        most = max(most, Ghul.GC.get_total_memory(false))
+    od
+
+    most / megabyte
+si
+
+// The same sum however often it collects.
+sum(count: int) -> int is
+    let kept = [[i] |> LIST() for i in 0..count] |> ARRAY()
+
+    kept |> map(one => one[0]) |> sum()
+si
+
+@extern("", "setenv")
+set_variable(name: string, value: string, will_replace: int) -> int
+
+@extern("", "unsetenv")
+unset_variable(name: string) -> int
+
+@extern("", "strdup")
+duplicate(text: string) -> word
+
+@extern("", "execv")
+become(path: string, arguments: word) -> int
+
+@extern("", "calloc")
+allocate(count: word, size: word) -> word
+
+// Replaces this program with one that does `job`.
+restart(job: string) is
+    let arguments = allocate(3w, 8w)
+
+    Ghul.Interop.write[word](arguments, 0, duplicate("again"))
+    Ghul.Interop.write[word](arguments, 8, duplicate(job))
+
+    // What is written is held until this.
+    IO.Std.out.flush()
+    become("/proc/self/exe", arguments)
+    write_line("can't start again")
+si
+
+let jobs = Ghul.ENVIRONMENT.arguments
+
+if jobs.count == 0 then
+    unset_variable("GHUL_HEAP_TARGET_MB")
+    unset_variable("COLLECT_EVERY")
+    restart("unset")
+fi
+
+case jobs[0]
+when "unset" then
+    write_line("collects early without a target: {drop(300) < 100L}")
+    set_variable("GHUL_HEAP_TARGET_MB", "200", 1)
+    restart("target")
+when "target" then
+    let most = drop(1000)
+
+    write_line("grows to the target: {most > 150L}")
+    write_line("and no further: {most < 250L}")
+    write_line("{sum(1000)}")
+    set_variable("COLLECT_EVERY", "1", 1)
+    restart("every")
+else
+    write_line("{sum(1000)}")
+esac

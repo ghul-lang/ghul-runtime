@@ -1,0 +1,9 @@
+{
+    "name": "collector-heap-target",
+    "targets": ["llvm"],
+    "sources": ["*.ghul"],
+    "native": { "collector": "ghul" },
+    "dependencies": {
+        "ghul-runtime": { "path": "../../.." }
+    }
+}
