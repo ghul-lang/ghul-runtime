@@ -22,6 +22,12 @@ namespace Ghul.Internal.Collector is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
+    // What `@no_allocate()` is to a compiler older than 97.15.0, which takes
+    // the name for an attribute's. A newer one knows it, and ignores this.
+    class no_allocate is
+        init() is si
+    si
+
     @extern("", "mmap")
     _mmap(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word
 
