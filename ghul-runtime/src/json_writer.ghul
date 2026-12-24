@@ -22,25 +22,27 @@ namespace Json is
         when Value.NULL then builder.append("null")
         when b: Value.BOOLEAN then builder.append(if b.value then "true" else "false" fi)
         when n: Value.NUMBER then _write_number(n.value, builder)
+        when e: Value.EXACT_NUMBER then _write_exact_number(e.text, builder)
         when s: Value.STRING then _write_string(s.value, builder)
         when a: Value.ARRAY then _write_array(a.items, builder)
         when o: Value.OBJECT then _write_object(o.fields, builder)
         esac
     si
 
-    // An integral double is written without a decimal point, so a value
-    // built from an int round-trips to the same text a JSON number usually
-    // takes; anything else is written in double's own round-trip format.
     _write_number(value: double, builder: StringBuilder) is
         if !double.is_finite(value) then
             throw Ghul.ArgumentException("JSON has no representation for NaN or an infinity")
         fi
 
-        if value == Ghul.Math.floor(value) /\ Ghul.Math.abs(value) < 1.0e15 then
-            builder.append(long(value).to_string())
-        else
-            builder.append(value.to_string())
+        builder.append(_NUMBERS.text_of(value))
+    si
+
+    _write_exact_number(text: string, builder: StringBuilder) is
+        if !_NUMBERS.is_number(text) then
+            throw Ghul.ArgumentException("'{text}' is not a JSON number")
         fi
+
+        builder.append(text)
     si
 
     _write_string(value: string, builder: StringBuilder) is

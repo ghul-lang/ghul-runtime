@@ -1,0 +1,15 @@
+"RED" RED
+"GREEN" GREEN
+"BLUE" BLUE
+9
+{"color":"GREEN","spare":"BLUE","trim":["RED","BLUE"]}
+GREEN BLUE [RED, BLUE]
+{"color":"GREEN","spare":null,"trim":["RED","BLUE"]}
+GREEN null [RED, BLUE]
+GREEN GREEN BLUE
+refused: "green" is not a value of Color
+refused: "PURPLE" is not a value of Color
+refused: "" is not a value of Color
+refused: 7.5 is not a value of Color
+refused: true is not a value of Color
+refused: [] is not a value of Color

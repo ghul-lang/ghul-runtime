@@ -295,6 +295,53 @@ namespace Tests is
         si
 
         @Test()
+        a_decimal__keeps_every_digit_both_ways() is
+            for value in [
+                0m, 0.1m, -12.75m, 1.50m, 1234567890.123456789m, 0.1234567890123456789012345678m,
+                9007199254740993m, decimal.max_value, decimal.min_value
+            ] do
+                let text = Json.write(Json.to_json(value))
+
+                are_equal(value, cast decimal(Json.from_json(Json.parse(text), typeof decimal)!))
+                are_equal(value, Json.as_decimal(Json.of(value))!)
+            od
+
+            are_equal("79228162514264337593543950335", Json.write(Json.of(decimal.max_value)))
+            are_equal("0.1234567890123456789012345678", Json.write(Json.of(0.1234567890123456789012345678m)))
+        si
+
+        @Test()
+        as_decimal__given_a_number_no_decimal_holds__is_absent() is
+            is_true(!Json.as_decimal(Json.parse("79228162514264337593543950336"))?)
+            is_true(!Json.as_decimal(Json.parse("1e999999999"))?)
+            is_true(!Json.as_decimal(Json.of("5"))?)
+        si
+
+        @Test()
+        a_large_number__reads_and_writes_what_dotnet_does() is
+            for value in [long.min_value, -9007199254740993L, 9007199254740993L, long.max_value] do
+                let theirs = System.Text.Json.JsonSerializer.serialize(value, System.Text.Json.JsonSerializerOptions())
+
+                are_equal(theirs, Json.write(Json.to_json(value)))
+                are_equal(value, cast long(Json.from_json(Json.parse(theirs), typeof long)!))
+            od
+
+            for value in [9223372036854775808UL, ulong.max_value] do
+                let theirs = System.Text.Json.JsonSerializer.serialize(value, System.Text.Json.JsonSerializerOptions())
+
+                are_equal(theirs, Json.write(Json.to_json(value)))
+                are_equal(value, cast ulong(Json.from_json(Json.parse(theirs), typeof ulong)!))
+            od
+
+            for value in [decimal.min_value, 9007199254740993m, 0.1234567890123456789012345678m] do
+                let theirs = System.Text.Json.JsonSerializer.serialize(value, System.Text.Json.JsonSerializerOptions())
+
+                are_equal(theirs, Json.write(Json.to_json(value)))
+                are_equal(value, cast decimal(Json.from_json(Json.parse(theirs), typeof decimal)!))
+            od
+        si
+
+        @Test()
         to_json__given_an_object__reads_its_properties() is
             are_equal(
                 "{{\"x\":3,\"y\":4}}",
