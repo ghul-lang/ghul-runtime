@@ -82,4 +82,14 @@ namespace Ghul.Internal is
         init() is
         si
     si
+
+    // Marker attribute on a function that stores nothing itself and keeps
+    // nothing it is given, but calls the functions passed to it, as `each`
+    // does: a call to it can only do what those functions do. The compiler
+    // emits it on a function its effect solve proved this of. Read on
+    // cross-assembly import. Not user-facing.
+    class RUNS_ARGUMENTS_ATTRIBUTE: Attribute is
+        init() is
+        si
+    si
 si
