@@ -128,6 +128,33 @@ namespace Ghul.Internal.Collector is
     @extern("", "$ghul_run_finalizer")
     _run_finalizer(finalizer: word, object: word)
 
+    // Has threads help to mark: see markers.c in ghul-llvm's libghul. Work is
+    // ranges of memory to scan, each an address and a length in bytes.
+    //
+    // Returns how many threads mark, the calling one included, once it has
+    // started those that don't run yet: as many as `wanted`, or for 0 as many as
+    // suit the machine. Each has a record of `size` bytes, from `records` on.
+    // The word at `is_wanted` isn't 0 while one of them wants ranges.
+    @no_allocate()
+    @extern("", "$libghul_marking_start")
+    _start_markers(wanted: int, is_wanted: word, records: word, size: long) -> int
+
+    // Before the thread that collects marks.
+    @no_allocate()
+    @extern("", "$libghul_marking_begin")
+    _begin_marking()
+
+    // Lets others have some ranges, and returns how many they took.
+    @no_allocate()
+    @extern("", "$libghul_marking_share")
+    _share(ranges: word, count: long) -> long
+
+    // Copies ranges to `to` and returns how many, or returns 0 once nobody has
+    // any left.
+    @no_allocate()
+    @extern("", "$libghul_marking_take")
+    _take(to: word) -> long
+
     // Reports that there is no more memory, and ends the program.
     @extern("", "$libghul_out_of_memory")
     _out_of_memory()
@@ -153,7 +180,7 @@ namespace Ghul.Internal.Collector is
     _FIRST: int => 32      // where the first cell is
     _SPAN: int => 40       // how many blocks it covers
     _ATOMIC: int => 48     // 1 where no cell holds a reference
-    _MARKED: int => 56     // how many cells the last mark found
+    _MARKED: int => 56     // 1 where the last mark found a cell
     _MARKS: int => 64      // a byte for each cell
 
     // What is kept for each cell size, once for cells that can hold
@@ -209,11 +236,20 @@ namespace Ghul.Internal.Collector is
     _every: int
     _countdown: int
 
-    _stack: word
-    _stack_top: word
-    _stack_end: word
-    _has_overflowed: bool  // an object was marked and there was no room to keep it
+    // A marker's record: its stack of ranges to scan, and what it has found.
+    // The thread that collects has the first record.
+    _STACK: int => 0
+    _BOTTOM: int => 8      // the first range nobody else has been given
+    _TOP: int => 16
+    _END: int => 24
+    _FOUND: int => 32      // bytes in the objects it marked
+    _RECORD: word => 128w
 
+    _is_wanted: word       // the address of a word that isn't 0 while a marker wants ranges
+    _collecting: word      // the record of the thread that collects, which the others' follow
+    _threads: int          // how many threads to mark with, or 0 to suit the machine
+    _is_shared: bool       // whether several threads are marking
+    _has_overflowed: bool  // an object was marked and there was no room to keep it
 
     // Tables of two words a row: see _new_table. Between calls there is room
     // in _finalizers for one more row, and in _ready for that row and all of
@@ -271,10 +307,13 @@ namespace Ghul.Internal.Collector is
         _raise_limit()
         _begin_threads(_map_or_fail(4096w))
 
-        let stack = _first_limit >> 5
+        _is_wanted = _map_or_fail(12288w)
+        _collecting = _is_wanted + _RECORD
+        _threads = _read_markers()
 
-        _stack = _map_or_fail(stack)
-        _stack_end = _stack + stack
+        if !_prepare(_collecting, _first_limit >> 5) then
+            _out_of_memory()
+        fi
 
         _finalizers = _new_table(1w)
         _ready = _new_table(1w)
@@ -338,6 +377,14 @@ namespace Ghul.Internal.Collector is
     _read_every() -> int is
         write[long](_scratch, 0, 0x5F5443454C4C4F43L)   // "COLLECT_"
         write[long](_scratch, 8, 0x5952455645L)         // "EVERY"
+
+        return _read_variable()
+    si
+
+    // GC_MARKERS's value, or 0.
+    _read_markers() -> int is
+        write[long](_scratch, 0, 0x454B52414D5F4347L)   // "GC_MARKE"
+        write[long](_scratch, 8, 0x5352L)               // "RS"
 
         return _read_variable()
     si
@@ -1006,6 +1053,22 @@ namespace Ghul.Internal.Collector is
         od
     si
 
+    // Gives a marker an empty stack of `bytes`.
+    _prepare(marker: word, bytes: word) -> bool is
+        let stack = _map(bytes)
+
+        if stack == 0w then
+            return false
+        fi
+
+        write[word](marker, _STACK, stack)
+        write[word](marker, _BOTTOM, stack)
+        write[word](marker, _TOP, stack)
+        write[word](marker, _END, stack + bytes)
+
+        return true
+    si
+
     // Adds the unmarked cells of `block` to the list at `list`, and clears its
     // marks.
     _sweep(slot: word, block: word, list: word) is
@@ -1044,8 +1107,8 @@ namespace Ghul.Internal.Collector is
         else word((long(offset) * read[long](block, _INVERSE)) >> 32) fi
 
     // Marks the object `address` is in, if it is in one, and keeps it to be
-    // scanned.
-    _mark(address: word) is
+    // scanned. Two threads can mark one object, which is then scanned twice.
+    _mark(marker: word, address: word) is
         if address < _lowest \/ address >= _highest then
             return
         fi
@@ -1081,87 +1144,191 @@ namespace Ghul.Internal.Collector is
         let size = read[word](block, _SIZE)
 
         write[ubyte](block + index, _MARKS, 1ub)
-        write[word](block, _MARKED, read[word](block, _MARKED) + 1w)
-        _live = _live + size
+        write[word](block, _MARKED, 1w)
+        write[word](marker, _FOUND, read[word](marker, _FOUND) + size)
 
         if read[word](block, _ATOMIC) == 0w then
-            if _stack_top == _stack_end /\ !_grow_stack() then
-                _has_overflowed = true
+            let top = read[word](marker, _TOP)
+
+            if top == read[word](marker, _END) then
+                _push_with_no_room(marker, block + read[word](block, _FIRST) + index * size, size)
                 return
             fi
 
-            write[word](_stack_top, 0, block + read[word](block, _FIRST) + index * size)
-            write[word](_stack_top, 8, size)
-            _stack_top = _stack_top + 16w
+            write[word](top, 0, block + read[word](block, _FIRST) + index * size)
+            write[word](top, 8, size)
+            write[word](marker, _TOP, top + 16w)
         fi
     si
 
-    // Doubles the stack of objects to scan, or answers false where there is no
-    // memory for it.
-    _grow_stack() -> bool is
-        let bytes = _stack_end - _stack
-        let larger = _map(bytes * 2w)
+    _push_with_no_room(marker: word, address: word, bytes: word) is
+        if !_make_stack_room(marker) then
+            _has_overflowed = true
+            return
+        fi
 
-        if larger == 0w then
+        let top = read[word](marker, _TOP)
+
+        write[word](top, 0, address)
+        write[word](top, 8, bytes)
+        write[word](marker, _TOP, top + 16w)
+    si
+
+    // Moves a marker's ranges to a stack twice as large, or answers false where
+    // there is no memory for it.
+    _make_stack_room(marker: word) -> bool is
+        let stack = read[word](marker, _STACK)
+        let bottom = read[word](marker, _BOTTOM)
+        let bytes = read[word](marker, _END) - stack
+        let used = read[word](marker, _TOP) - bottom
+
+        if !_prepare(marker, bytes * 2w) then
             return false
         fi
 
-        _copy(_stack, larger, bytes)
-        _unmap(_stack, bytes)
+        let larger = read[word](marker, _STACK)
 
-        _stack = larger
-        _stack_top = larger + bytes
-        _stack_end = larger + bytes * 2w
+        _copy(bottom, larger, used)
+        _unmap(stack, bytes)
+        write[word](marker, _TOP, larger + used)
 
         return true
     si
 
-    _mark_words(from: word, count: word) is
+    _mark_words(marker: word, from: word, count: word) is
         let at mut = from
         let end = from + count * 8w
 
         while at < end do
-            _mark(read[word](at, 0))
+            _mark(marker, read[word](at, 0))
             at = at + 8w
         od
     si
 
-    // Scans every object marked and not yet scanned.
-    _drain() is
-        _scan_stack()
+    // Scans every object marked and not yet scanned, with one thread.
+    _drain(marker: word) is
+        _scan_stack(marker)
 
         // An object there was no room for is marked, so what it refers to is
         // found by scanning everything marked again. Each time round marks
         // more objects or is the last.
         while _has_overflowed do
             _has_overflowed = false
-            _scan_marked()
+            _scan_marked(marker)
         od
     si
 
-    _scan_stack() is
-        while _stack_top != _stack do
-            _stack_top = _stack_top - 16w
+    // Scans what is on a marker's stack, with nobody to share it with.
+    _scan_stack(marker: word) is
+        do
+            let top = read[word](marker, _TOP) - 16w
 
-            _mark_words(read[word](_stack_top, 0), read[word](_stack_top, 8) >> 3)
+            if top < read[word](marker, _STACK) then
+                break
+            fi
+
+            write[word](marker, _TOP, top)
+            _mark_words(marker, read[word](top, 0), read[word](top, 8) >> 3)
         od
+    si
+
+    // Scans what is on a marker's stack, except for what others take.
+    _scan_shared(marker: word) is
+        do
+            let top = read[word](marker, _TOP) - 16w
+
+            if top < read[word](marker, _BOTTOM) then
+                break
+            fi
+
+            let address = read[word](top, 0)
+            let bytes = read[word](top, 8)
+
+            // A long range is scanned in pieces, so that others can have some
+            // of it.
+            if bytes > _PIECE then
+                write[word](top, 0, address + _PIECE)
+                write[word](top, 8, bytes - _PIECE)
+                _mark_words(marker, address, _PIECE >> 3)
+            else
+                write[word](marker, _TOP, top)
+                _mark_words(marker, address, bytes >> 3)
+            fi
+
+            if read[word](_is_wanted, 0) != 0w then
+                _share_some(marker)
+            fi
+        od
+
+        let stack = read[word](marker, _STACK)
+
+        write[word](marker, _BOTTOM, stack)
+        write[word](marker, _TOP, stack)
+    si
+
+    // Scans what a root led to, before the next one is read.
+    _follow(marker: word) is
+        if _is_shared then
+            _scan_shared(marker)
+        else
+            _scan_stack(marker)
+        fi
+    si
+
+    // Lets others have half of a marker's ranges, up to a limit. They get the
+    // oldest, which tend to lead to the most.
+    _share_some(marker: word) is
+        let bottom = read[word](marker, _BOTTOM)
+        let half = (read[word](marker, _TOP) - bottom) >> 5
+
+        if half > 0w then
+            let taken = _share(bottom, long(if half < 128w then half else 128w fi))
+
+            write[word](marker, _BOTTOM, bottom + word(taken) * 16w)
+        fi
+    si
+
+    _PIECE: word => 4096w
+
+    /// Marks from `count` ranges until this thread has none left. libghul calls
+    /// it on each thread that helps a collection, with the thread's record.
+    @no_allocate()
+    mark(marker: word, ranges: word, count: long) is
+        if read[word](marker, _STACK) == 0w /\ !_prepare(marker, 65536w) then
+            // Everything marked is scanned again, these ranges included.
+            _has_overflowed = true
+            return
+        fi
+
+        _scan_ranges(marker, ranges, count)
+    si
+
+    // Scans ranges that came from others. There are at most 32, and a marker
+    // that takes them has an empty stack with room for more.
+    _scan_ranges(marker: word, ranges: word, count: long) is
+        let stack = read[word](marker, _STACK)
+        let bytes = word(count) * 16w
+
+        _copy(ranges, stack, bytes)
+        write[word](marker, _TOP, stack + bytes)
+        _scan_shared(marker)
     si
 
     // Scans every marked object. All blocks of cells are in the lists of swept
     // ones while a collection marks.
-    _scan_marked() is
+    _scan_marked(marker: word) is
         let slot mut = _slots
         let end = _slots + word(_CLASSES * 64)
 
         while slot < end do
-            _scan_marked_in(read[word](slot, _SWEPT))
+            _scan_marked_in(marker, read[word](slot, _SWEPT))
             slot = slot + word(_SLOT_BYTES)
         od
 
-        _scan_marked_in(_large)
+        _scan_marked_in(marker, _large)
     si
 
-    _scan_marked_in(list: word) is
+    _scan_marked_in(marker: word, list: word) is
         let block mut = list
 
         while block != 0w do
@@ -1172,8 +1339,8 @@ namespace Ghul.Internal.Collector is
 
                 while i < cells do
                     if read[ubyte](block + i, _MARKS) != 0ub then
-                        _mark_words(block + read[word](block, _FIRST) + i * size, size >> 3)
-                        _scan_stack()
+                        _mark_words(marker, block + read[word](block, _FIRST) + i * size, size >> 3)
+                        _scan_stack(marker)
                     fi
 
                     i = i + 1w
@@ -1191,32 +1358,32 @@ namespace Ghul.Internal.Collector is
         return read[ubyte](block + _cell_at(block, offset), _MARKS) != 0ub
     si
 
-    _mark_roots() is
+    _mark_roots(marker: word) is
         let table = _root_table()
         let globals = _root_count()
         let i mut = 0w
 
         while i < globals do
-            _mark_words(read[word](table + i * 16w, 0), read[word](table + i * 16w, 8))
-            _drain()
+            _mark_words(marker, read[word](table + i * 16w, 0), read[word](table + i * 16w, 8))
+            _follow(marker)
             i = i + 1w
         od
 
-        _mark_stacks()
+        _mark_stacks(marker)
 
-        _mark_rows(_kept, 0w)
-        _mark_rows(_ready, _next_ready)
+        _mark_rows(marker, _kept, 0w)
+        _mark_rows(marker, _ready, _next_ready)
     si
 
-    _mark_stacks() is
+    _mark_stacks(marker: word) is
         let this = _this_thread()
         let thread mut = _next_thread(0w)
 
-        _mark_stack(_stack_low(), read[word](this, _THREAD_HIGH))
+        _mark_stack(marker, _stack_low(), read[word](this, _THREAD_HIGH))
 
         while thread != 0w do
             if thread != this then
-                _mark_stack(read[word](thread, _THREAD_LOW), read[word](thread, _THREAD_HIGH))
+                _mark_stack(marker, read[word](thread, _THREAD_LOW), read[word](thread, _THREAD_HIGH))
             fi
 
             thread = _next_thread(thread)
@@ -1225,27 +1392,27 @@ namespace Ghul.Internal.Collector is
 
     // Optimized code can keep only the address just past an object, which can
     // also be where the next one starts, so each word counts for both.
-    _mark_stack(low: word, high: word) is
+    _mark_stack(marker: word, low: word, high: word) is
         let at mut = low
 
         while at < high do
             let value = read[word](at, 0)
 
-            _mark(value)
-            _mark(value - 1w)
-            _drain()
+            _mark(marker, value)
+            _mark(marker, value - 1w)
+            _follow(marker)
 
             at = at + 8w
         od
     si
 
-    _mark_rows(table: word, from: word) is
+    _mark_rows(marker: word, table: word, from: word) is
         let count = read[word](table, 0)
         let i mut = from
 
         while i < count do
-            _mark(read[word](_row(table, i), 0))
-            _drain()
+            _mark(marker, read[word](_row(table, i), 0))
+            _follow(marker)
             i = i + 1w
         od
     si
@@ -1254,7 +1421,7 @@ namespace Ghul.Internal.Collector is
     // a finalizer refers to waits until that one has gone, so a finalizer can
     // use everything its object refers to. A reference from an object to
     // itself doesn't count.
-    _find_ready() is
+    _find_ready(marker: word) is
         let count = read[word](_finalizers, 0)
         let i mut = 0w
 
@@ -1269,13 +1436,13 @@ namespace Ghul.Internal.Collector is
                     let held = read[word](object + at, 0)
 
                     if held < object \/ held >= object + size then
-                        _mark(held)
+                        _mark(marker, held)
                     fi
 
                     at = at + 8w
                 od
 
-                _drain()
+                _drain(marker)
             fi
 
             i = i + 1w
@@ -1304,7 +1471,7 @@ namespace Ghul.Internal.Collector is
         od
 
         write[word](_finalizers, 0, left)
-        _mark_rows(_ready, _next_ready)
+        _mark_rows(marker, _ready, _next_ready)
     si
 
     // Marks the cells on every thread's lists, so that the sweep passes over
@@ -1325,7 +1492,7 @@ namespace Ghul.Internal.Collector is
                     let index = _cell_at(block, cell - block - read[word](block, _FIRST))
 
                     write[ubyte](block + index, _MARKS, 1ub)
-                    write[word](block, _MARKED, read[word](block, _MARKED) + 1w)
+                    write[word](block, _MARKED, 1w)
                     cell = read[word](cell, 0)
                 od
 
@@ -1336,15 +1503,57 @@ namespace Ghul.Internal.Collector is
         od
     si
 
+    // Marks with the other threads until none of them has any ranges left.
+    _help_others(marker: word) is
+        // libghul copies at most 32 ranges at a time.
+        let ranges = _is_wanted + 8704w
+
+        do
+            let count = _take(ranges)
+
+            if count == 0L then
+                break
+            fi
+
+            _scan_ranges(marker, ranges, count)
+        od
+    si
+
+    // The bytes in the objects that `threads` threads marked. One that two of
+    // them marked at the same moment counts twice.
+    _count_found(threads: int) -> word is
+        let result mut = 0w
+        let i mut = 0
+
+        while i < threads do
+            let marker = _collecting + _RECORD * word(i)
+
+            result = result + read[word](marker, _FOUND)
+            write[word](marker, _FOUND, 0w)
+            i = i + 1
+        od
+
+        return result
+    si
+
+    // Waking others for a small heap takes longer than marking it. A number of
+    // threads that the program was given is used for any heap.
+    _has_work_for_several: bool => _threads != 1 /\ (_threads > 1 \/ _in_use > _SMALL_HEAP)
+
+    _SMALL_HEAP: word => word(16 << 20)
+
     /// Marks what the program can reach, and makes the rest free, with every
     /// other thread stopped. Runs no finalizers. The caller holds the lock.
     @no_allocate()
     collect() is
+        let marker = _collecting
+
+        // Starting them can take a lock that a stopped thread holds.
+        let threads = if _has_work_for_several then _start_markers(_threads, _is_wanted, _collecting + _RECORD, long(_RECORD)) else 1 fi
+
         _stop_others()
 
         _is_due = false
-        _live = 0w
-        _stack_top = _stack
 
         let slot mut = _slots
         let end = _slots + word(_CLASSES * 64)
@@ -1380,8 +1589,20 @@ namespace Ghul.Internal.Collector is
         od
 
         _mark_free_cells()
-        _mark_roots()
-        _find_ready()
+
+        if threads > 1 then
+            _begin_marking()
+            _is_shared = true
+            _mark_roots(marker)
+            _help_others(marker)
+            _is_shared = false
+        else
+            _mark_roots(marker)
+        fi
+
+        _drain(marker)
+        _find_ready(marker)
+        _live = _count_found(threads)
 
         slot = _slots
 
@@ -1630,7 +1851,7 @@ namespace Ghul.Internal.Collector is
     /// See `bytes_since_collection`.
     try_collect(stop: word) -> bool => true
 
-    /// One thread marks, so there are no others to start.
+    /// Does nothing: the first collection of a large enough heap starts them.
     start_markers() is si
 
     /// Keeps other threads from changing the heap until `after_fork`, so that
