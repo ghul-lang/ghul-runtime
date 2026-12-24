@@ -1239,8 +1239,11 @@ namespace Ghul.Internal.Collector is
         _allocated = 0w
 
         // Room for what is live and its growth, less what the heap already has.
-        let room = _live + (_live >> 10) * _growth + (_first_limit >> 1) - _in_use
-        let least = _first_limit >> 3
+        // Free cells of other sizes can take up most of that, so at least half
+        // the growth is allowed.
+        let growth = (_live >> 10) * _growth
+        let room = _live + growth + (_first_limit >> 1) - _in_use
+        let least = (_first_limit >> 3) + (growth >> 1)
 
         _limit = if room > least then room else least fi
     si
