@@ -22,8 +22,10 @@ namespace Ghul.Internal.Collector is
     use Ghul.Interop.read
     use Ghul.Interop.write
 
-    // What `@no_allocate()` is to a compiler older than 97.15.0, which takes
-    // the name for an attribute's. A newer one knows it, and ignores this.
+    // Lets compilers older than 97.15.0 build this file. They don't know
+    // `@no_allocate()`, and look for an attribute class of that name. Newer
+    // ones never use this class. Remove it once the runtime requires compiler
+    // 97.15.0 or later.
     class no_allocate is
         init() is si
     si
