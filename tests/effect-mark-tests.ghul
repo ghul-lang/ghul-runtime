@@ -1,0 +1,114 @@
+namespace Tests is
+    use Collections
+    use Ghul.Pipes
+
+    use Ghul.Reflection.BindingFlags
+    use Ghul.Reflection.MethodInfo
+
+    use TestClass = Microsoft.VisualStudio.TestTools.UnitTesting.TestClassAttribute
+    use Test = Microsoft.VisualStudio.TestTools.UnitTesting.TestMethodAttribute
+
+    // The attributes that say what a member can change. A program compiled
+    // for .NET keeps its narrowings across a call only if the function has
+    // one, and the compiler that builds this library works most of them out.
+    // So one that a newer compiler stops writing makes it reject programs
+    // that were accepted, with nothing changed in this repository.
+    //
+    // `effect-marks.txt` lists each public member that has any. If a member
+    // lost one, find out why before changing the list: it is usually a fault
+    // in the compiler. A failed run writes the current list beside the test
+    // assembly, to copy over the old one if the loss is intended. Members
+    // missing from the list don't fail the test.
+    @TestClass()
+    class EFFECT_MARK_TESTS is
+        init() is si
+
+        @Test()
+        public_members__keep_the_marks_they_had() is
+            let current = _marks()
+            let folder = System.AppContext.base_directory
+
+            let lost = LIST[string]()
+
+            for line in IO.File.read_lines(IO.Path.combine(folder, "effect-marks.txt")) do
+                lost.add_range(_lost(line, current))
+            od
+
+            if lost.count > 0 then
+                let path = IO.Path.combine(folder, "effect-marks.current.txt")
+
+                IO.File.write_all_lines(
+                    path,
+                    current
+                        |> filter(entry => entry.value.length > 0)
+                        |> map(entry => "{entry.value} {entry.key}"))
+
+                Microsoft.VisualStudio.TestTools.UnitTesting.Assert.fail(
+                    "marks lost (current list: {path}):\n{lost |> join("\n")}")
+            fi
+        si
+
+        // The marks in `line` that its member no longer has. A member that
+        // has been removed or renamed lost none.
+        _lost(line: string, current: SortedDictionary[string, string]) -> string{} is
+            let space = line.index_of(' ')
+            let member = line.substring(space + 1)
+            let marks: string mut
+
+            if !current.try_get_value(member, marks ref) then
+                return
+            fi
+
+            let kept = marks.split([','])
+
+            for mark in line.substring(0, space).split([',']) do
+                if !(kept |> any(k => k =~ mark)) then
+                    yield "{mark} {member}"
+                fi
+            od
+        si
+
+        // Every public member of the library, with the marks it has.
+        _marks() -> SortedDictionary[string, string] is
+            let result = SortedDictionary[string, string](System.StringComparer.ordinal)
+
+            for type in (typeof Ghul.RANGE).assembly.get_types() do
+                if !type.is_visible then
+                    continue
+                fi
+
+                for method in type.get_methods(BindingFlags.PUBLIC | BindingFlags.NON_PUBLIC | BindingFlags.INSTANCE | BindingFlags.STATIC | BindingFlags.DECLARED_ONLY) do
+                    // the compiler numbers the functions it makes for
+                    // literals, so their names change
+                    if (method.is_public \/ method.is_family) /\ !method.name.contains("$anon") then
+                        result["{type.full_name}: {method}"] = _marks_of(method)
+                    fi
+                od
+            od
+
+            return result
+        si
+
+        _marks_of(method: MethodInfo) -> string is
+            let result = LIST[string]()
+
+            for data in method.get_custom_attributes_data() do
+                let name = data.attribute_type.name
+
+                if _names |> any(n => n =~ name) then
+                    result.add(name)
+                fi
+            od
+
+            return result |> sort() |> join(",")
+        si
+
+        _names: string[] static => [
+            "PURE_ATTRIBUTE",
+            "STABLE_ATTRIBUTE",
+            "TRUSTED_STORE_FREE_ATTRIBUTE",
+            "INFERRED_STORE_FREE_ATTRIBUTE",
+            "RUNS_ARGUMENTS_ATTRIBUTE"
+        ]
+    si
+si

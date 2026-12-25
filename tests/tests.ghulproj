@@ -33,6 +33,8 @@
 
     <GhulSources Include="**/*.ghul" />
 
+    <None Include="effect-marks.txt" CopyToOutputDirectory="PreserveNewest" />
+
     <!-- Terminator-free sources; an error so a stray `;` cannot creep
          back in. -->
     <GhulOptions Include="--warn redundant-semicolon" />
