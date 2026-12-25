@@ -20,6 +20,13 @@ write_from_threads(write: () -> void) is
     threads |> each(thread => thread.join())
 si
 
+// Lines of every length around the sizes the writer keeps room for.
+write_lengths() is
+    for length in [0, 1, 126, 127, 128, 129, 16382, 16383, 16384, 16385, 40000, 3] do
+        write_line(string(repeat("x", length)))
+    od
+si
+
 report(name: string, text: string) is
     let lines = text.split(['\n'])
     let whole = lines |> count(line => line =~ "line")
@@ -42,10 +49,14 @@ entry(args: string[]) -> Concurrency.Future is
         write_from_threads(() => write_line(value))
     when ["Std.out"] then write_from_threads(() => IO.Std.out.write_line("line"))
     when ["Std.error"] then write_from_threads(() => IO.Std.error.write_line("line"))
+    when ["lengths"] then write_lengths()
     else
         await read_back("Std.write_line")
         await read_back("Std.write_line object")
         await read_back("Std.out")
         await read_back("Std.error")
+
+        let lengths = (await Process.run(Command(Process.path()!, ["lengths"]), "", 60000))!
+        write_line("lengths: {lengths.output.split(['\n']) |> map(line => line.length) |> join()}")
     esac
 si

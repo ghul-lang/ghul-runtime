@@ -93,7 +93,7 @@ namespace IO is
         ///
         /// - text: the text to write, or null
         write_line(text: string?) static pure =>
-            _write(Ghul._string_concat(text, "\n"), 1)
+            _CONSOLE_LINE.write(text ?? "", 1)
 
         /// Writes `value` as its `to_string` text, then a line break, to
         /// standard output.
@@ -253,10 +253,8 @@ namespace IO is
         write(text: string) pure =>
             _write(text, _stream)
 
-        // One write, so another thread's text can't come between the line and
-        // its break.
         write_line(text: string) pure =>
-            _write(Ghul._string_concat(text, "\n"), _stream)
+            _CONSOLE_LINE.write(text, _stream)
 
         // A host can hold standard output back until it has a buffer's
         // worth; this writes it out now.
@@ -269,5 +267,63 @@ namespace IO is
 
         @intrinsic("host.flush")
         _flush(stream: int) static
+    si
+
+    // Writes a line and its break to the host's stream in one write, so
+    // another thread's text can't come between them.
+    @IF.llvm()
+    class _CONSOLE_LINE is
+        // The fewest code units an array for lines has room for, and the most
+        // it can have and be kept for the next line.
+        _LEAST: int static => 128
+        _MOST_KEPT: int static => 16384
+
+        // Where a line and its break are put together, kept from one line to
+        // the next so that writing one seldom allocates. A thread takes it
+        // while it writes, leaving null, and a thread that finds null or too
+        // small an array makes another.
+        _units: ARRAY[char]? static
+
+        write(text: string, stream: int) static pure is
+            let length = text.length
+            let kept = Ghul.Internal.ATOMICS.exchange[ARRAY[char]?](_units ref, null)
+
+            let units =
+                if kept? /\ kept.count > length then
+                    kept
+                else
+                    Ghul._array_new[char](if length < _LEAST then _LEAST else length + 1 fi)
+                fi
+
+            Ghul._string_copy_to(text, 0, units, 0, length)
+            Ghul._array_set(units, length, '\n')
+
+            _write_units(units, length + 1, stream)
+
+            if units.count <= _MOST_KEPT then
+                Ghul.Internal.ATOMICS.store[ARRAY[char]?](_units ref, units)
+            fi
+        si
+
+        @suppress("unsafe-pointer")
+        _write_units(units: ARRAY[char], count: int, stream: int) static =>
+            _write(cast char ptr(_elements(units)), count, stream)
+
+        @intrinsic("interop.elements")
+        _elements(units: ARRAY[char]) -> word static
+
+        @intrinsic("host.write")
+        _write(units: char ptr, count: int, stream: int) static
+    si
+
+    // One thread runs a wasm program, so joining the two is only to make one
+    // call to the host rather than two.
+    @IF.wasm()
+    class _CONSOLE_LINE is
+        write(text: string, stream: int) static pure =>
+            _write(Ghul._string_concat(text, "\n"), stream)
+
+        @intrinsic("host.write")
+        _write(text: string, stream: int) static
     si
 si
