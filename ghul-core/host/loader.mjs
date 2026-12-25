@@ -1591,7 +1591,16 @@ function node_files() {
             return code === 1 ? 0 : code;
         },
 
-        file_rename: (from, to) => attempt(String(from), () => node_fs.renameSync(String(from), String(to))),
+        // A file at `to` is replaced. Answers 6 where the two are on
+        // different file systems, which no rename can move between.
+        file_rename(from, to) {
+            try {
+                node_fs.renameSync(String(from), String(to));
+                return 0;
+            } catch (error) {
+                return error?.code === "EXDEV" ? 6 : code_for(error, String(from));
+            }
+        },
 
         // When `path` was last written, in milliseconds since the Unix
         // epoch, or -1 where there is nothing there.

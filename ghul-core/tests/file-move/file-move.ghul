@@ -1,0 +1,97 @@
+// File.move renames a file, so what arrives is the same file with the same
+// permissions, and replacing a file is one step. A move that no rename can
+// make copies the file. Each answer is the one .NET gives.
+
+use default
+use Ghul.Result
+
+let here = IO.Directory.get_current_directory()
+let folder = "{here}/moves"
+
+move(from: string, to: string, overwrite: bool) -> string is
+    try
+        IO.File.move(from, to, overwrite)
+        return "moved"
+    catch e: Ghul.Exception
+        return "{e.get_type().name}: {e.message.replace("{folder}/", "")}"
+    yrt
+si
+
+show(title: string, from: string, to: string, overwrite: bool) is
+    let outcome = move(from, to, overwrite)
+    let text = if IO.File.exists("moves/b") then IO.File.read_all_text("moves/b") else "nothing" fi
+
+    write_line("{title}: {outcome}; a {if IO.File.exists("moves/a") then "is there" else "is gone" fi}, b holds {text}")
+si
+
+fresh(a: string?, b: string?) is
+    if IO.Directory.exists("moves") then
+        IO.Directory.delete("moves", true)
+    fi
+
+    IO.Directory.create_directory("moves/inner")
+
+    if a? then IO.File.write_all_text("moves/a", a) fi
+    if b? then IO.File.write_all_text("moves/b", b) fi
+si
+
+// The number of the file at `path` in its file system, its permissions and
+// what kind of thing it is.
+details(path: string) -> Concurrency.Future[string] is
+    return (await Process.run("stat", ["-c", "%i %a %F", path])!).output.trim()
+si
+
+for overwrite in [false, true] do
+    write_line("overwrite {overwrite}")
+
+    fresh("A", null)
+    show("to nothing", "moves/a", "moves/b", overwrite)
+    fresh("A", "B")
+    show("to a file", "moves/a", "moves/b", overwrite)
+    fresh("A", null)
+    show("to itself", "moves/a", "moves/inner/../a", overwrite)
+    fresh("A", null)
+    show("to a directory", "moves/a", "moves/inner", overwrite)
+    fresh("A", null)
+    show("to a missing directory", "moves/a", "moves/none/b", overwrite)
+    fresh(null, "B")
+    show("from nothing", "moves/a", "moves/b", overwrite)
+    fresh(null, "B")
+    show("from a directory", "moves/inner", "moves/b", overwrite)
+    fresh(null, "B")
+    show("from a missing directory", "moves/none/a", "moves/b", overwrite)
+od
+
+fresh("A", "B")
+await Process.run("chmod", ["640", "moves/a"])!
+let before = await details("moves/a")
+IO.File.move("moves/a", "moves/b", true)
+write_line("the same file: {await details("moves/b") =~ before}, mode {before.split([' '])[1]}")
+
+// A reader that has the old file open goes on reading it.
+fresh("new", "old")
+let reader = IO.File.open_read("moves/b")
+IO.File.move("moves/a", "moves/b", true)
+write_line("the reader has {char(reader.read_byte())}, the file holds {IO.File.read_all_text("moves/b")}")
+reader.close()
+
+// A link is replaced, and what it leads to is left alone.
+fresh("A", null)
+IO.File.write_all_text("moves/target", "T")
+await Process.run("ln", ["-s", "target", "moves/b"])!
+IO.File.move("moves/a", "moves/b", true)
+write_line("b holds {IO.File.read_all_text("moves/b")}, target holds {IO.File.read_all_text("moves/target")}")
+
+// /dev/shm is a file system of its own.
+let unique = IO.Path.get_temp_file_name()
+let other = "/dev/shm/{IO.Path.get_file_name(unique)!}"
+IO.File.delete(unique)
+
+fresh("A", null)
+IO.File.write_all_text(other, "old")
+IO.File.move("moves/a", other, true)
+write_line("across: {IO.File.read_all_text(other)}, a exists {IO.File.exists("moves/a")}")
+IO.File.move(other, "moves/b")
+write_line("back: {IO.File.read_all_text("moves/b")}, other exists {IO.File.exists(other)}")
+
+IO.Directory.delete("moves", true)

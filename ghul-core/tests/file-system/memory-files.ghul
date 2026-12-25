@@ -3,4 +3,14 @@ namespace IO is
     make_memory_file(path: string) -> bool => _MEMORY_FILES.create_new(path)
 
     memory_file_length(path: string) -> int => _MEMORY_FILES.read(path).count
+
+    // Moves one file in memory over another, answering what is at each path
+    // afterwards.
+    move_memory_file(from: string, to: string) -> string is
+        _MEMORY_FILES.write(from, [1ub, 2ub])
+        _MEMORY_FILES.write(to, [3ub])
+        _MEMORY_FILES.move_file(from, to)
+
+        return "{_MEMORY_FILES.is_file(from)} {_MEMORY_FILES.read(to)}"
+    si
 si
