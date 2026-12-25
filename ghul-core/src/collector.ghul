@@ -260,6 +260,10 @@ namespace Ghul.Internal.Collector is
     _next_ready: word
     _is_finalizing: bool
 
+    // The tables of globals that add_roots was given, each with its number of
+    // rows, or 0 until there is one.
+    _more_roots: word
+
     _map(bytes: word) -> word is
         // Readable and writable, private, anonymous, and not reserved.
         let result = _mmap(0w, bytes, 3, 0x4022, -1, 0L)
@@ -523,6 +527,31 @@ namespace Ghul.Internal.Collector is
         _unlock()
 
         return result
+    si
+
+    /// Has every later collection also mark from the globals of code that was
+    /// loaded while the program runs. Call it before any of that code runs. The
+    /// table and the globals have to stay in memory from then on.
+    ///
+    /// - table: a row for each global, its address and its size in 8-byte words
+    /// - count: how many rows the table has
+    @no_allocate()
+    add_roots(table: word, count: long) is
+        _lock()
+
+        if _more_roots == 0w then
+            _more_roots = _new_table(1w)
+        elif _is_full(_more_roots) then
+            _more_roots = _larger(_more_roots)
+        fi
+
+        if _more_roots == 0w then
+            _out_of_memory()
+        fi
+
+        _add_row(_more_roots, table, word(count))
+
+        _unlock()
     si
 
     /// Memory for C code that is kept until `free` is called on it.
@@ -1359,20 +1388,34 @@ namespace Ghul.Internal.Collector is
     si
 
     _mark_roots(marker: word) is
-        let table = _root_table()
-        let globals = _root_count()
-        let i mut = 0w
+        _mark_globals(marker, _root_table(), _root_count())
 
-        while i < globals do
-            _mark_words(marker, read[word](table + i * 16w, 0), read[word](table + i * 16w, 8))
-            _follow(marker)
-            i = i + 1w
-        od
+        if _more_roots != 0w then
+            let count = read[word](_more_roots, 0)
+            let i mut = 0w
+
+            while i < count do
+                let row = _row(_more_roots, i)
+
+                _mark_globals(marker, read[word](row, 0), read[word](row, 8))
+                i = i + 1w
+            od
+        fi
 
         _mark_stacks(marker)
 
         _mark_rows(marker, _kept, 0w)
         _mark_rows(marker, _ready, _next_ready)
+    si
+
+    _mark_globals(marker: word, table: word, count: word) is
+        let i mut = 0w
+
+        while i < count do
+            _mark_words(marker, read[word](table + i * 16w, 0), read[word](table + i * 16w, 8))
+            _follow(marker)
+            i = i + 1w
+        od
     si
 
     _mark_stacks(marker: word) is
