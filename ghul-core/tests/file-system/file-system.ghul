@@ -102,4 +102,5 @@ yrt
 // The files a page has, which are in memory: a new file is made only where
 // nothing is. Under Node each is also written below the current directory.
 write_line("{IO.make_memory_file("/tmp/new")} {IO.make_memory_file("/tmp/new")} {IO.make_memory_file("/tmp")} {IO.memory_file_length("/tmp/new")}")
+write_line(IO.move_memory_file("/tmp/from", "/tmp/to"))
 IO.Directory.delete("tmp", true)

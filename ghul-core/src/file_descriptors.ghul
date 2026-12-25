@@ -18,6 +18,7 @@ namespace IO is
         EINTR: int static => 4
         EACCES: int static => 13
         EEXIST: int static => 17
+        EXDEV: int static => 18
         ENOTDIR: int static => 20
         EISDIR: int static => 21
         ESPIPE: int static => 29
@@ -54,6 +55,9 @@ namespace IO is
 
         @extern("libc", "close", errno = -1)
         close(fd: int) -> Ghul.Result[int, int] static
+
+        @extern("libc", "rename", errno = -1)
+        rename(from: string, to: string) -> Ghul.Result[int, int] static
 
         @extern("libc", "pthread_sigmask")
         signal_mask(how: int, set: ARRAY[ubyte], old: ARRAY[ubyte]) -> int static

@@ -105,6 +105,8 @@ the member's own body and holds overrides to nothing, the member is marked
   `Directory` answering as an empty file system that cannot be changed
 - `tests/temp-file-name` — a new temporary file: empty, for its owner alone, and
   never in place of a file, a directory or a link that is there
+- `tests/file-move` — `File.move` giving .NET's answers, renaming the file rather than
+  copying it, and copying it to another file system
 - `tests/net-host-name` — the computer's name, against the one `uname` prints
 - `tests/tuples` — tuple elements read by position and by name, and a
   tuple destructured

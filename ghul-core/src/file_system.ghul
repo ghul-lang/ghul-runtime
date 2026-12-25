@@ -369,6 +369,13 @@ namespace IO is
             forget_directory(full_path)
         si
 
+        // Moves the file at `from` to `to`, replacing a file there. Nothing
+        // else runs in between, so it is one step to the program.
+        move_file(from: string, to: string) static is
+            write(to, read(from))
+            remove(from)
+        si
+
         // Moves the directory at `from`, and everything below it, to `to`,
         // where nothing is.
         move_directory(from: string, to: string) static is
@@ -455,6 +462,10 @@ namespace IO is
             if _HOST_FILES.available then _HOST_FILES.delete_directory(full_path) else _MEMORY_FILES.delete_directory(full_path) fi
         si
 
+        move_file(from: string, to: string) static is
+            if _HOST_FILES.available then _HOST_FILES.move_file(from, to) else _MEMORY_FILES.move_file(from, to) fi
+        si
+
         move_directory(from: string, to: string) static is
             if _HOST_FILES.available then _HOST_FILES.move_directory(from, to) else _MEMORY_FILES.move_directory(from, to) fi
         si
@@ -501,6 +512,8 @@ namespace IO is
         create_directory(full_path: string) static => _HOST_FILES.create_directory(full_path)
 
         delete_directory(full_path: string) static => _HOST_FILES.delete_directory(full_path)
+
+        move_file(from: string, to: string) static => _HOST_FILES.move_file(from, to)
 
         move_directory(from: string, to: string) static => _HOST_FILES.move_directory(from, to)
 
@@ -593,6 +606,19 @@ namespace IO is
         // Deletes the directory at `full_path` and everything below it.
         delete_directory(full_path: string) static =>
             _check(_delete_directory(full_path, true), full_path)
+
+        // Moves the file at `from` to `to`, replacing a file there. Only a
+        // move to another file system, which no rename can make, copies it.
+        move_file(from: string, to: string) static is
+            let code = _replace(from, to)
+
+            if code == 6 then
+                write(to, read(from))
+                remove(from)
+            else
+                _check(code, to)
+            fi
+        si
 
         // Moves the directory at `from`, and everything below it, to `to`,
         // where nothing is.
@@ -789,6 +815,28 @@ namespace IO is
             od
         si
 
+        // Renames the file at `from` to `to`, replacing a file there.
+        // Answers 0, 6 where the two are on different file systems, or one
+        // of the codes _failure turns into an exception. The host's own
+        // rename refuses to replace anything.
+        _replace(from: string, to: string) -> int static is
+            if let failed: Ghul.Result.ERROR[int, int] = _POSIX_FILES.rename(from, to) then
+                let error = failed.error
+
+                if error == _POSIX_FILES.EXDEV then
+                    return 6
+                elif error == _POSIX_FILES.ENOENT \/ error == _POSIX_FILES.ENOTDIR then
+                    return 2
+                elif error == _POSIX_FILES.EACCES \/ error == _POSIX_FILES.EPERM \/ error == _POSIX_FILES.EROFS then
+                    return 3
+                fi
+
+                return 4
+            fi
+
+            return 0
+        si
+
         @intrinsic("host.file_open_read")
         _open_read(path: string) -> int static
 
@@ -867,6 +915,11 @@ namespace IO is
         // codes _failure turns into an exception.
         @intrinsic("host.file_create_new")
         _create_new(path: string) -> int static
+
+        // Renames the file at `from` to `to`, replacing a file there.
+        // Answers 0, 6 where the two are on different file systems, or one
+        // of the codes _failure turns into an exception.
+        _replace(from: string, to: string) -> int static => _rename(from, to)
 
         @intrinsic("host.file_open_read")
         _open_read(path: string) -> int static
@@ -1235,8 +1288,8 @@ namespace IO is
             _FILE_STORE.write(destination, _FILE_STORE.copy(bytes, 0, bytes.count))
         si
 
-        /// Moves the file at `source` to `destination`, which must not
-        /// already exist.
+        /// Moves the file at `source` to `destination`, where there must not
+        /// already be a file or a directory.
         ///
         /// - source: the file to move
         /// - destination: where it goes
@@ -1244,21 +1297,41 @@ namespace IO is
             move(source, destination, false)
         si
 
-        /// Moves the file at `source` to `destination`.
+        /// Moves the file at `source` to `destination`. Within one file
+        /// system the file is renamed, so it keeps its permissions, and
+        /// replacing a file is one step: any other program finds the old
+        /// file or the new one there, never part of one. From one file
+        /// system to another the file is copied and then deleted.
         ///
         /// - source: the file to move
         /// - destination: where it goes
         /// - overwrite: whether to replace a file already at `destination`,
         ///   rather than throw
         move(source: string, destination: string, overwrite: bool) static is
-            let bytes = _FILE_STORE.read(source)
+            let from = _FILE_STORE.full(source)
+            let to = _FILE_STORE.full(destination)
 
-            if !overwrite /\ exists(destination) then
-                throw IOException("Cannot create a file when that file already exists.")
+            if !_FILE_STORE.is_file(from) then
+                throw FileNotFoundException("Could not find file '{from}'.")
             fi
 
-            _FILE_STORE.write(destination, bytes)
-            _FILE_STORE.remove(_FILE_STORE.full(source))
+            if from =~ to then
+                return
+            fi
+
+            if _FILE_STORE.is_directory(to) then
+                throw IOException(if overwrite then "Is a directory : '{to}'" else "The file '{to}' already exists." fi)
+            fi
+
+            if !overwrite /\ _FILE_STORE.is_file(to) then
+                throw IOException("The file '{to}' already exists.")
+            fi
+
+            if !_FILE_STORE.is_directory(_FILE_STORE.parent(to)) then
+                throw _FILE_STORE.missing_part(to)
+            fi
+
+            _FILE_STORE.move_file(from, to)
         si
 
         /// Deletes the file at `path`. Deleting a file that does not exist

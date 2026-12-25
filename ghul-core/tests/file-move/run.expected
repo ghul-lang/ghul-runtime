@@ -1,0 +1,23 @@
+overwrite false
+to nothing: moved; a is gone, b holds A
+to a file: IOException: The file 'b' already exists.; a is there, b holds B
+to itself: moved; a is there, b holds nothing
+to a directory: IOException: The file 'inner' already exists.; a is there, b holds nothing
+to a missing directory: DirectoryNotFoundException: Could not find a part of the path 'none/b'.; a is there, b holds nothing
+from nothing: FileNotFoundException: Could not find file 'a'.; a is gone, b holds B
+from a directory: FileNotFoundException: Could not find file 'inner'.; a is gone, b holds B
+from a missing directory: FileNotFoundException: Could not find file 'none/a'.; a is gone, b holds B
+overwrite true
+to nothing: moved; a is gone, b holds A
+to a file: moved; a is gone, b holds A
+to itself: moved; a is there, b holds nothing
+to a directory: IOException: Is a directory : 'inner'; a is there, b holds nothing
+to a missing directory: DirectoryNotFoundException: Could not find a part of the path 'none/b'.; a is there, b holds nothing
+from nothing: FileNotFoundException: Could not find file 'a'.; a is gone, b holds B
+from a directory: FileNotFoundException: Could not find file 'inner'.; a is gone, b holds B
+from a missing directory: FileNotFoundException: Could not find file 'none/a'.; a is gone, b holds B
+the same file: true, mode 640
+the reader has o, the file holds new
+b holds A, target holds T
+across: A, a exists false
+back: A, other exists false
