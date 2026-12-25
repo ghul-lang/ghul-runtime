@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>binary</AssemblyName>
+    <IsPackable>false</IsPackable>
+
+    <GhulCompiler>dotnet ghul-compiler</GhulCompiler>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The runtime's own warnings are its build's, not this test's. -->
+    <ProjectReference Include="../../ghul-runtime/ghul-runtime.ghulproj" AdditionalProperties="GhulNoWarn=field-definite-assignment%3Bcast-may-throw" />
+
+    <GhulSources Include="**/*.ghul" />
+  </ItemGroup>
+
+  <Import Project="../../ghul-runtime/build/ghul.runtime.targets" />
+</Project>
