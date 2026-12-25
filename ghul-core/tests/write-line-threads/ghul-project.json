@@ -1,0 +1,8 @@
+{
+    "name": "write-line-threads",
+    "targets": ["llvm"],
+    "sources": ["*.ghul"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../../.." }
+    }
+}
