@@ -1,0 +1,51 @@
+// Arrays that only the globals of code loaded later refer to, as a program that
+// loads code tells the collector about them, are kept through collections.
+
+use default
+use Ghul.Interop.read
+use Ghul.Interop.write
+
+@extern("", "mmap")
+map_memory(address: word, length: word, protection: int, flags: int, descriptor: int, offset: long) -> word
+
+let array_count = 6000
+
+// Memory the collector doesn't look in: a global for each array, then a table
+// of its own for each global.
+let globals = map_memory(0w, word(array_count * 24), 3, 0x22, -1, 0L)
+let tables = globals + word(array_count * 8)
+
+fill(from: int) is
+    for i in from..from + 100 do
+        let array = repeat(long(i), 20) |> ARRAY()
+
+        write[word](globals, i * 8, Ghul.Interop.elements(array))
+    od
+si
+
+// A table of globals for each array, so many that the collector has to make
+// room for them.
+for i in 0..array_count do
+    write[word](tables, i * 16, globals + word(i * 8))
+    write[word](tables, i * 16 + 8, 1w)
+    Ghul.Internal.Collector.add_roots(tables + word(i * 16), 1L)
+od
+
+for i in 0::(array_count / 100 - 1) do
+    fill(i * 100)
+od
+
+let others = LIST[ARRAY[long]]()
+
+for i in 0..5 do
+    Ghul.GC.get_total_memory(true)
+
+    // These would take the place of any array that was freed.
+    for j in 0..array_count do
+        others.add(repeat(-1L, 20) |> ARRAY())
+    od
+od
+
+let kept = 0..array_count |> count(i => 0..20 |> all(j => read[long](read[word](globals, i * 8), j * 8) == long(i)))
+
+write_line("kept {kept} of {array_count}")
