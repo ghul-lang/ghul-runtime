@@ -1,0 +1,4 @@
+Std.write_line: 20000 whole, 0 other
+Std.write_line object: 20000 whole, 0 other
+Std.out: 20000 whole, 0 other
+Std.error: 20000 whole, 0 other

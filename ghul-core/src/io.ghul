@@ -92,10 +92,8 @@ namespace IO is
         /// `text` writes only the line break, as on .NET.
         ///
         /// - text: the text to write, or null
-        write_line(text: string?) static pure is
-            _write(text ?? "", 1)
-            _write("\n", 1)
-        si
+        write_line(text: string?) static pure =>
+            _write(Ghul._string_concat(text, "\n"), 1)
 
         /// Writes `value` as its `to_string` text, then a line break, to
         /// standard output.
@@ -118,7 +116,8 @@ namespace IO is
             _write(value.to_string(), 1)
 
         // Hands `text` to the host's stream: 1 is standard output and 2
-        // standard error.
+        // standard error. Each call's text comes out whole, whatever other
+        // threads write, so a line and its break go in one call.
         @intrinsic("host.write")
         _write(text: string, stream: int) static
 
@@ -253,6 +252,11 @@ namespace IO is
 
         write(text: string) pure =>
             _write(text, _stream)
+
+        // One write, so another thread's text can't come between the line and
+        // its break.
+        write_line(text: string) pure =>
+            _write(Ghul._string_concat(text, "\n"), _stream)
 
         // A host can hold standard output back until it has a buffer's
         // worth; this writes it out now.

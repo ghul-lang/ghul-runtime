@@ -1,0 +1,51 @@
+use default
+
+use Process.Command
+
+// Lines that several threads write at once each come out whole, on both
+// streams. The program runs itself to read back what its threads write.
+
+THREADS: int => 4
+LINES: int => 5000
+
+write_lines(write: () -> void) is
+    for _ in 0..LINES do
+        write()
+    od
+si
+
+write_from_threads(write: () -> void) is
+    let threads = [Concurrency.start(() => write_lines(write)) for _ in 0..THREADS]
+
+    threads |> each(thread => thread.join())
+si
+
+report(name: string, text: string) is
+    let lines = text.split(['\n'])
+    let whole = lines |> count(line => line =~ "line")
+
+    // The text after the last line break is empty, and isn't a line.
+    write_line("{name}: {whole} whole, {lines.count - 1 - whole} other")
+si
+
+read_back(which: string) -> Concurrency.Future is
+    let result = (await Process.run(Command(Process.path()!, [which]), "", 60000))!
+
+    report(which, "{result.output}{result.error}")
+si
+
+entry(args: string[]) -> Concurrency.Future is
+    case args
+    when ["Std.write_line"] then write_from_threads(() => write_line("line"))
+    when ["Std.write_line object"] then
+        let value: object = "line"
+        write_from_threads(() => write_line(value))
+    when ["Std.out"] then write_from_threads(() => IO.Std.out.write_line("line"))
+    when ["Std.error"] then write_from_threads(() => IO.Std.error.write_line("line"))
+    else
+        await read_back("Std.write_line")
+        await read_back("Std.write_line object")
+        await read_back("Std.out")
+        await read_back("Std.error")
+    esac
+si

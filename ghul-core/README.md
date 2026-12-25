@@ -98,6 +98,7 @@ the member's own body and holds overrides to nothing, the member is marked
   string field compared by its contents
 - `tests/std_writers` — standard output and standard error written through
   `IO.Std` and through its `out` and `error` writers
+- `tests/write-line-threads` — lines written by several threads at once, each whole
 - `tests/standard-input` — standard input read a line, a character and the
   rest at a time through `IO.Std` and its `in` reader
 - `tests/file-system` — `Path` against .NET's answers, and `File` and
