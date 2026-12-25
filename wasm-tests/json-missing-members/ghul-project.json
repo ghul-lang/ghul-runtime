@@ -1,0 +1,8 @@
+{
+    "name": "json-missing-members",
+    "targets": ["wasm", "llvm"],
+    "language": { "reflection": "all" },
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

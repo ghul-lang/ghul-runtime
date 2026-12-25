@@ -894,6 +894,11 @@ namespace Ghul.Internal is
         methods: LIST[MethodInfo]
 
         _parameters: LIST[ParameterInfo]
+
+        // The default value of each of `_parameters`' types: null for a
+        // reference or an optional.
+        _defaults: LIST[object?]
+
         _attribute_types: LIST[Type]
 
         /// An enum's member names, in ascending order of value.
@@ -927,6 +932,7 @@ namespace Ghul.Internal is
             enum_values = LIST[object]()
             enum_numbers = LIST[long]()
             _parameters = LIST[ParameterInfo]()
+            _defaults = LIST[object?]()
             _attribute_types = LIST[Type]()
         si
 
@@ -984,6 +990,19 @@ namespace Ghul.Internal is
 
         _parameter[T](name: string) is
             _parameters.add(ParameterInfo(name, typeof T, _parameters.count))
+            _defaults.add(cast object?(_value_or_default[T](null)))
+        si
+
+        // `value` as a `T`, or `T`'s default value where it is null, as .NET
+        // reflection takes a null for a value type.
+        _value_or_default[T](value: object?) -> T static is
+            if value? then
+                return cast T(value)
+            fi
+
+            let result: T mut = _
+
+            return result
         si
 
         _test_method(name: string, is_public: bool, is_static: bool, invoke: (object?) -> void) is
@@ -1123,6 +1142,7 @@ namespace Ghul.Internal is
             let result = _parameters.to_array()
 
             _parameters.clear()
+            _defaults.clear()
 
             return result
         si
@@ -1141,8 +1161,19 @@ namespace Ghul.Internal is
         si
 
         _constructor(make: (ARRAY[object?]) -> object, is_public: bool) is
-            constructors.add(ConstructorInfo(_type!, is_public, _parameters.to_array(), make))
-            _parameters.clear()
+            let defaults = _defaults.to_array()
+
+            let make_with_defaults = (given: ARRAY[object?]) -> object is
+                let arguments = LIST[object?]()
+
+                for i in 0..given.count do
+                    arguments.add(if i < defaults.count then given[i] ?? defaults[i] else given[i] fi)
+                od
+
+                return make(arguments.to_array())
+            si
+
+            constructors.add(ConstructorInfo(_type!, is_public, _take_parameters(), make_with_defaults))
         si
 
         // The compiler describes instance members only, which a function
@@ -1156,7 +1187,7 @@ namespace Ghul.Internal is
                     is_public,
                     false,
                     (instance: object) -> object? => get(instance),
-                    (instance: object, value: object?) -> void => set(instance, cast T(value))))
+                    (instance: object, value: object?) -> void => set(instance, _value_or_default[T](value))))
         si
 
         _property[T](name: string, get: ((object) -> T)?, get_is_public: bool, set: ((object, T) -> void)?, set_is_public: bool) is
@@ -1172,7 +1203,7 @@ namespace Ghul.Internal is
             let setter: MethodInfo? =
                 if let assign = set then
                     MethodInfo("set_{name}", _VOID, set_is_public, false, (instance: object, arguments: ARRAY[object?]) -> object? is
-                        assign(instance, cast T(arguments[0]))
+                        assign(instance, _value_or_default[T](arguments[0]))
                         return null
                     si)
                 else

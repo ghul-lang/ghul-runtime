@@ -1,0 +1,75 @@
+// A member that JSON leaves out, or gives as null, has its type's default
+// value, whether a constructor's parameter or a member assigned afterwards
+// takes it.
+
+use default
+
+enum Color is
+    BLUE = 0,
+    RED = 3,
+si
+
+struct Point(x: int public, y: int public)
+
+class Request(
+    name: string? public,
+    is_trigger: bool public,
+    line: int public,
+    offset: long public,
+    scale: double public,
+    initial: char public,
+    color: Color public,
+    at: Point public,
+    limit: int? public
+)
+
+union Command is
+    COMPLETE(path: string, line: int, is_trigger: bool)
+    STOP
+si
+
+class Options is
+    is_shown: bool public
+    count: int public
+    color: Color public
+    limit: int? public
+    title: string? public
+
+    init() is
+        is_shown = true
+        count = 5
+        color = Color.RED
+        limit = 6
+        title = "title"
+    si
+si
+
+show_request(text: string) is
+    let r = cast Request?(Json.from_json(Json.parse(text), typeof Request))!
+
+    write_line("{r.name} {r.is_trigger} {r.line} {r.offset} {r.scale} {int(r.initial)} {r.color} {r.at.x} {r.at.y} {r.limit}")
+si
+
+show_command(text: string) is
+    if let complete: Command.COMPLETE = Json.from_json(Json.parse(text), typeof Command) then
+        write_line("{complete.path} {complete.line} {complete.is_trigger}")
+    fi
+si
+
+show_options(text: string) is
+    let o = cast Options?(Json.from_json(Json.parse(text), typeof Options))!
+
+    write_line("{o.is_shown} {o.count} {o.color} {o.limit} {o.title}")
+si
+
+show_request("{{}}")
+show_request("{{\"name\":\"a\",\"is_trigger\":true,\"line\":2,\"color\":\"RED\",\"limit\":4}}")
+show_request("{{\"is_trigger\":null,\"line\":null,\"color\":null,\"limit\":null}}")
+
+show_command("{{\"kind\":\"complete\",\"path\":\"a.ghul\",\"line\":3}}")
+show_command("{{\"kind\":\"complete\",\"path\":\"a.ghul\",\"is_trigger\":true}}")
+
+// A member no constructor takes keeps the value the constructor gave it
+// where it is left out, and has its type's default where it is null.
+show_options("{{}}")
+show_options("{{\"is_shown\":null,\"count\":null,\"color\":null,\"limit\":null,\"title\":null}}")
