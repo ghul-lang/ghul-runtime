@@ -20,6 +20,10 @@ read_memory() -> void is
     IO.File.read_all_text("/proc/self/mem")
 si
 
+list_missing() -> void is
+    IO.Directory.get_files("/not-there")
+si
+
 entry() is
     fail("write", "the disk was unplugged", write_full)
     fail("write with no reason", null, write_full)
@@ -28,4 +32,8 @@ entry() is
     // a reason is used once
     write_line("left: {Ghul.Internal.FILE_FAILURE.reason}")
     fail("read with no reason", null, read_memory)
+
+    // a host that can't look for a directory finds nothing and gives a reason
+    fail("list", "the disk was unplugged", list_missing)
+    fail("list with no reason", null, list_missing)
 si

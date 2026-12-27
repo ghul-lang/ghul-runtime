@@ -16,6 +16,7 @@ entry() is
     write_line("{2 ** 10} {-3 ** 3} {2L ** 62} {3u ** 20} {3ul ** 40}")
     write_line("{cast word(2) ** 20} {cast uword(2) ** 20} {3ub ** 5} {-2s ** 15}")
     write_line("{2n ** 100} {9.0 ** 0.5}")
+    write_line("{1.5 ** 2} {4 ** 0.5} {1.5 ** 2L} {1.5s ** 2} {1.5s ** 0.0s}")
     write_line(overflows(() => long(2 ** 31)))
     write_line(overflows(() => 3L ** 40))
 si

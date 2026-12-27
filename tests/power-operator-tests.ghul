@@ -59,6 +59,23 @@ namespace Tests is
         si
 
         @Test()
+        Widen_an_operand_to_double() is
+            let x = 3.0
+            let n = 2
+            are_equal(9.0, x ** n)
+            are_equal(8.0, n ** x)
+            are_equal(9.0, x ** 2L)
+            are_equal(1.5, 2.25s ** 0.5)
+            are_equal(2.25, 1.5s ** 2)
+
+            // an overload for the operands as they are is still the one used
+            let whole: int = n ** 3
+            let long_whole: long = 2L ** 3
+            are_equal(8, whole)
+            are_equal(8L, long_whole)
+        si
+
+        @Test()
         Match_pow() is
             are_equal(pow(7, 5), 7 ** 5)
             are_equal(pow(3n, 77), 3n ** 77)

@@ -529,6 +529,7 @@ namespace Ghul.Math is
     ///
     /// - x: the value raised
     /// - y: the power
+    @widen_operands()
     **(x: double, y: double) -> double pure => pow(x, y)
 
     // Square and multiply, each step checked: a square is taken only while
