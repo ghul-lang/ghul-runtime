@@ -4,9 +4,10 @@ namespace Ghul.Internal is
     class FILE_FAILURE is
         /// The host's reason, without a full stop at the end, or null if it
         /// has none. A host that gives reasons sets this each time that a
-        /// file operation fails, before the operation returns. The core
-        /// library adds it to the message of the `IO.IOException` that it
-        /// throws, and sets it back to null.
+        /// file operation fails, before the operation returns, and sets it to
+        /// null each time that one works. The core library adds it to the
+        /// message of the `IO.IOException` that it throws, and sets it back to
+        /// null.
         reason: string? static public
 
         // The exception for a failure at `full_path` that has no more exact

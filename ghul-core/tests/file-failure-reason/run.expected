@@ -3,3 +3,5 @@ write with no reason: An I/O error occurred with '/dev/full'.
 read: An I/O error occurred with '/proc/self/mem': the disk was unplugged.
 left: null
 read with no reason: An I/O error occurred with '/proc/self/mem'.
+list: An I/O error occurred with '/not-there': the disk was unplugged.
+list with no reason: Could not find a part of the path '/not-there'.

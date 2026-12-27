@@ -77,8 +77,15 @@ namespace IO is
             return result
         si
 
-        missing_part(full_path: string) -> DirectoryNotFoundException static =>
-            DirectoryNotFoundException("Could not find a part of the path '{full_path}'.")
+        // The exception for a directory that isn't there. If the host gave a
+        // reason, it couldn't look for the directory, and the exception has
+        // that reason instead.
+        missing_part(full_path: string) -> IOException static =>
+            if Ghul.Internal.FILE_FAILURE.reason? then
+                Ghul.Internal.FILE_FAILURE.exception(full_path)
+            else
+                DirectoryNotFoundException("Could not find a part of the path '{full_path}'.")
+            fi
 
         // Whether `name` matches `pattern`, where `*` stands for any run of
         // characters and `?` for any one. `*` and `*.*` match every name.
