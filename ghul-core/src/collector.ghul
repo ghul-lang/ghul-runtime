@@ -441,17 +441,39 @@ namespace Ghul.Internal.Collector is
         if size <= _LARGEST_CELL then
             let c = int(read[ubyte](_class_of, int((size + 15w) >> 4)))
             let list = _thread_cells() + word(c * 16)
-            let cell = read[word](list, 0)
+            let cell mut = read[word](list, 0)
 
             if cell != 0w then
                 write[word](list, 0, read[word](cell, 0))
-                return cell
+            else
+                cell = _refill(c, 0w)
             fi
 
-            return _refill(c, 0w)
+            _clear_tail(cell, size, c)
+
+            return cell
         fi
 
         return _allocate_large(size, 0w)
+    si
+
+    // Clears what a cell has past the end of its object. All of a cell is
+    // scanned, so an address left there would keep whatever it once pointed to.
+    _clear_tail(cell: word, size: word, c: int) is
+        let at mut = ((size + 15w) >> 4) << 4
+
+        // The program writes the whole object, so this can be part of it.
+        write[word](cell + at - 8w, 0, 0w)
+
+        // Smaller sizes differ by 16 bytes, so there is no more to clear.
+        if c >= 16 then
+            let end = read[word]((cell >> 16) << 16, _SIZE)
+
+            while at < end do
+                write[word](cell + at, 0, 0w)
+                at = at + 8w
+            od
+        fi
     si
 
     /// The same, for an object that never holds a reference.
@@ -511,7 +533,7 @@ namespace Ghul.Internal.Collector is
         _unlock()
 
         if result != 0w then
-            _fill(result, ((size + 7w) >> 3) << 3, 0L)
+            _fill(result, read[word](_block_of(result), _SIZE), 0L)
         fi
 
         return result
@@ -580,7 +602,7 @@ namespace Ghul.Internal.Collector is
         let result = _allocate_for_c(size, 0w)
 
         if result != 0w then
-            _fill(result, ((size + 7w) >> 3) << 3, 0L)
+            _fill(result, read[word](_block_of(result), _SIZE), 0L)
             _add_row(_kept, result, 0w)
         fi
 
@@ -617,7 +639,7 @@ namespace Ghul.Internal.Collector is
             if atomic == 0w then
                 let from = ((copied + 7w) >> 3) << 3
 
-                _fill(result + from, (((size + 7w) >> 3) << 3) - from, 0L)
+                _fill(result + from, read[word](_block_of(result), _SIZE) - from, 0L)
             fi
         fi
 
@@ -816,6 +838,7 @@ namespace Ghul.Internal.Collector is
         _start_block(block, (size + 15w) / 16w * 16w, 1w, 80w, count, atomic)
         write[word](block, _NEXT, _large)
         _large = block
+        write[word](block + 72w + (((size + 15w) >> 4) << 4), 0, 0w)
 
         return block + 80w
     si
