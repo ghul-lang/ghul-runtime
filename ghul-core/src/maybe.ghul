@@ -58,12 +58,12 @@ namespace Ghul is
         /// - type: the type to look at
         underlying_type(type: Ghul.Type) -> Ghul.Type? static => Ghul.Internal.TYPE_DESCRIPTIONS.of(type).maybe_underlying
 
-        /// `value`'s own text when present, otherwise `"none"`.
+        /// `value`'s own text when present, otherwise `"null"`.
         to_string() -> string =>
             if _has_value then
                 _value.to_string()
             else
-                "none"
+                "null"
             fi
     si
 si

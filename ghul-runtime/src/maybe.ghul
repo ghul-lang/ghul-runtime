@@ -68,12 +68,12 @@ namespace Ghul is
             _value = value
         si
 
-        /// `value`'s own text when present, otherwise `"none"`.
+        /// `value`'s own text when present, otherwise `"null"`.
         to_string() -> string =>
             if _has_value then
                 "{_value}"
             else
-                "none"
+                "null"
             fi
 
         /// `T` for a `MAYBE[T]` type; null for any other type.
