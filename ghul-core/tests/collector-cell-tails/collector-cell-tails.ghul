@@ -1,0 +1,46 @@
+// An object can be smaller than the memory it is given. What an earlier, larger
+// object left in the rest of that memory doesn't keep anything.
+
+use default
+
+class Wide(first: object? public, second: object? public, third: object? public)
+
+class Narrow(first: object? public, second: object? public)
+
+let count = 1000
+
+make_blocks() -> LIST[object] => [ARRAY[long](from(0L) |> take(4000)) for i in 0..1000] |> LIST[object]()
+
+// Leaves the addresses of the blocks at the ends of objects that are freed.
+leave_wide(blocks: LIST[object]) is
+    let wide = [Wide(null, null, b) for b in blocks] |> LIST()
+    let arrays = [[b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b] for b in blocks] |> LIST()
+
+    assert wide.count == arrays.count
+
+    // An address of either list left on the stack must not keep the blocks.
+    wide.clear()
+    arrays.clear()
+si
+
+run() -> (LIST[Narrow], LIST[object[]]) is
+    let blocks = make_blocks()
+    leave_wide(blocks)
+    Ghul.GC.get_total_memory(true)
+
+    let narrow = [Narrow(null, null) for i in 0..2000] |> LIST()
+    let short = [repeat[object](narrow, 39) |> ARRAY() for i in 0..2000] |> LIST[object[]]()
+
+    assert blocks.count == count
+    blocks.clear()
+
+    return (narrow, short)
+si
+
+let before = Ghul.GC.get_total_memory(true)
+let kept = run()
+let after = Ghul.GC.get_total_memory(true)
+
+IO.Std.error.write_line("before {before / 1024L} KB, after {after / 1024L} KB")
+write_line("objects: {kept.`0.count + kept.`1.count}")
+write_line("blocks freed: {after - before < 4000000L}")
