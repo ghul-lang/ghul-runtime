@@ -1,0 +1,7 @@
+{
+    "name": "absent-optional-text",
+    "targets": ["wasm", "llvm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

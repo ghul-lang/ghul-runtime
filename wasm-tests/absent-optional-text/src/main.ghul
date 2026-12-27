@@ -1,0 +1,20 @@
+use default
+
+gap[T](value: T) -> T? is
+    let result: T? mut = null
+    result
+si
+
+pair[T](value: T) -> T?[] is
+    let absent = gap(value)
+    let present: T? = value
+    [absent, present]
+si
+
+pair_from_null[T](value: T) -> T?[] => [null, value]
+
+// an absent optional is written as null, on its own and inside a sequence
+write_line("{pair(3)} {pair("b")}")
+write_line("{pair_from_null(3)} {pair_from_null("b")}")
+write_line("{gap(3)} {gap("b")}")
+write_line("{Ghul.MAYBE[int]().to_string()} {Ghul.MAYBE[int](3).to_string()}")

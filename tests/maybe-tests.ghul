@@ -37,7 +37,7 @@ namespace Tests is
         Maybe_NotInt_HasExpectedStringRepresentation() is
             let maybe = MAYBE[int]()
 
-            are_equal("none", maybe.to_string())
+            are_equal("null", maybe.to_string())
         si
 
         @Test()
