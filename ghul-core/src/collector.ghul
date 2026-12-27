@@ -457,25 +457,6 @@ namespace Ghul.Internal.Collector is
         return _allocate_large(size, 0w)
     si
 
-    // Clears what a cell has past the end of its object. All of a cell is
-    // scanned, so an address left there would keep whatever it once pointed to.
-    _clear_tail(cell: word, size: word, c: int) is
-        let at mut = ((size + 15w) >> 4) << 4
-
-        // The program writes the whole object, so this can be part of it.
-        write[word](cell + at - 8w, 0, 0w)
-
-        // Smaller sizes differ by 16 bytes, so there is no more to clear.
-        if c >= 16 then
-            let end = read[word]((cell >> 16) << 16, _SIZE)
-
-            while at < end do
-                write[word](cell + at, 0, 0w)
-                at = at + 8w
-            od
-        fi
-    si
-
     /// The same, for an object that never holds a reference.
     allocate_atomic(size: word) -> word is
         if size <= _LARGEST_CELL then
@@ -492,6 +473,26 @@ namespace Ghul.Internal.Collector is
         fi
 
         return _allocate_large(size, 1w)
+    si
+
+    // Clears what a cell has past the end of its object. All of a cell is
+    // scanned, so an address left there would keep whatever it once pointed to.
+    // The size of an object is a multiple of 8, and never 0.
+    _clear_tail(cell: word, size: word, c: int) is
+        let at mut = ((size + 15w) >> 4) << 4
+
+        // The program writes the whole object, so this can be part of it.
+        write[word](cell + at - 8w, 0, 0w)
+
+        // Smaller sizes differ by 16 bytes, so there is no more to clear.
+        if c >= 16 then
+            let end = read[word]((cell >> 16) << 16, _SIZE)
+
+            while at < end do
+                write[word](cell + at, 0, 0w)
+                at = at + 8w
+            od
+        fi
     si
 
     _slot_of(c: int, atomic: word) -> word => _slots + word(c * 64) + atomic * word(_SLOT_BYTES)
