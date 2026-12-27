@@ -1,0 +1,22 @@
+namespace Ghul.Internal is
+    /// Why the host's last file operation failed, for a host that can say so
+    /// in words.
+    class FILE_FAILURE is
+        /// The host's reason, without a full stop at the end, or null if it
+        /// has none. A host that gives reasons sets this each time that a
+        /// file operation fails, before the operation returns. The core
+        /// library adds it to the message of the `IO.IOException` that it
+        /// throws, and sets it back to null.
+        reason: string? static public
+
+        // The exception for a failure at `full_path` that has no more exact
+        // exception of its own.
+        exception(full_path: string) -> IO.IOException static is
+            let why = reason
+
+            reason = null
+
+            return IO.IOException(if why? then "An I/O error occurred with '{full_path}': {why}." else "An I/O error occurred with '{full_path}'." fi)
+        si
+    si
+si

@@ -712,7 +712,7 @@ namespace IO is
             when 1 then FileNotFoundException("Could not find file '{full_path}'.")
             when 2 then _FILE_STORE.missing_part(full_path)
             when 3 then Ghul.UnauthorizedAccessException("Access to the path '{full_path}' is denied.")
-            else IOException("An I/O error occurred with '{full_path}'.")
+            else Ghul.Internal.FILE_FAILURE.exception(full_path)
             esac
 
         @intrinsic("host.file_current_directory")
