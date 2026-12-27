@@ -1,0 +1,31 @@
+use IO.Std.write_line
+
+// Runs an operation that fails, after the host gives `reason` for the failure.
+fail(name: string, reason: string?, operation: () -> void) is
+    Ghul.Internal.FILE_FAILURE.reason = reason
+
+    try
+        operation()
+        write_line("{name}: worked")
+    catch e: IO.IOException
+        write_line("{name}: {e.message}")
+    yrt
+si
+
+write_full() -> void is
+    IO.File.write_all_text("/dev/full", "some text")
+si
+
+read_memory() -> void is
+    IO.File.read_all_text("/proc/self/mem")
+si
+
+entry() is
+    fail("write", "the disk was unplugged", write_full)
+    fail("write with no reason", null, write_full)
+    fail("read", "the disk was unplugged", read_memory)
+
+    // a reason is used once
+    write_line("left: {Ghul.Internal.FILE_FAILURE.reason}")
+    fail("read with no reason", null, read_memory)
+si

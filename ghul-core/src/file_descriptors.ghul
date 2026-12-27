@@ -180,7 +180,7 @@ namespace IO is
             _POSIX_FILES.signal_mask(_POSIX_FILES.SIG_SETMASK, old_mask, Ghul._array_new[ubyte](_POSIX_FILES.SIGNAL_SET_SIZE))
 
             if failure != 0 then
-                throw IOException("An I/O error occurred with '{full_path}'.")
+                throw Ghul.Internal.FILE_FAILURE.exception(full_path)
             fi
         si
 
@@ -197,7 +197,7 @@ namespace IO is
                 if let failed: Ghul.Result.ERROR[long, int] = got then
                     if failed.error == _POSIX_FILES.EINTR then continue fi
 
-                    throw IOException("An I/O error occurred with '{full_path}'.")
+                    throw Ghul.Internal.FILE_FAILURE.exception(full_path)
                 fi
 
                 let n = int(got!)
@@ -227,7 +227,7 @@ namespace IO is
                     return null
                 fi
 
-                throw IOException("An I/O error occurred with '{full_path}'.")
+                throw Ghul.Internal.FILE_FAILURE.exception(full_path)
             fi
 
             return moved!
@@ -238,7 +238,7 @@ namespace IO is
             _check_open()
 
             if let failed: Ghul.Result.ERROR[int, int] = _POSIX_FILES.truncate(_descriptor, length) then
-                throw IOException("An I/O error occurred with '{full_path}'.")
+                throw Ghul.Internal.FILE_FAILURE.exception(full_path)
             fi
         si
 
@@ -249,7 +249,7 @@ namespace IO is
 
                 if let failed: Ghul.Result.ERROR[int, int] = _POSIX_FILES.close(_descriptor) then
                     if failed.error != _POSIX_FILES.EINTR then
-                        throw IOException("An I/O error occurred with '{full_path}'.")
+                        throw Ghul.Internal.FILE_FAILURE.exception(full_path)
                     fi
                 fi
             fi
@@ -270,7 +270,7 @@ namespace IO is
             elif error == _POSIX_FILES.EACCES \/ error == _POSIX_FILES.EPERM \/ error == _POSIX_FILES.EISDIR \/ error == _POSIX_FILES.EROFS then
                 Ghul.UnauthorizedAccessException("Access to the path '{full_path}' is denied.")
             else
-                IOException("An I/O error occurred with '{full_path}'.")
+                Ghul.Internal.FILE_FAILURE.exception(full_path)
             fi
 
         _pipe_signal_set() -> ARRAY[ubyte] static is
