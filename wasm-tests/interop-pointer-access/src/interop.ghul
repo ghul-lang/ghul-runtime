@@ -31,5 +31,35 @@ copy_bytes([1`ub, 2`ub, 0`ub, 4`ub], p)
 write_line("{copy_bytes(p, 4) |> join(",")} {read[int](p, 0)}")
 write_line("[{read_utf8(p, 4) |> map(c => int(c)) |> join(",")}]")
 
+copy(p, p + 8w, 4w)
+copy(p, p + 12w, 0w)
+write_line("{copy_bytes(p + 8w, 4) |> join(",")}")
+
+// Fills between two values that have to stay as they are.
+fills_exactly(count: int) -> bool is
+    let to = calloc(word(count + 2), 4w)
+
+    write[uint](to, 0, 7u)
+    write[uint](to, (count + 1) * 4, 9u)
+    fill(to + 4w, word(count), 0x01020304u)
+
+    let is_right mut = read[uint](to, 0) == 7u /\ read[uint](to, (count + 1) * 4) == 9u
+
+    for i in 1::count do
+        is_right = is_right /\ read[uint](to, i * 4) == 0x01020304u
+    od
+
+    free(to)
+    is_right
+si
+
+let counts = [0, 1, 15, 16, 17, 31, 33, 100, 2047, 2048, 2049, 5000, 100_001]
+
+for count in counts do
+    if !fills_exactly(count) then
+        write_line("filled wrongly: {count}")
+    fi
+od
+
 free(text)
 free(p)
