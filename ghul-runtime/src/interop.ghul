@@ -107,6 +107,60 @@ namespace Ghul.Interop is
         fi
     si
 
+    /// Copies `length` bytes from one address to another. The two parts of memory mustn't
+    /// overlap. Unchecked, as `read` and `write` are.
+    ///
+    /// - from: the first byte to copy
+    /// - to: where the first byte goes
+    /// - length: how many bytes to copy
+    @IF.llvm()
+    copy(from: word, to: word, length: word) is
+        if length > 0w then
+            _copy_between(to, from, length)
+        fi
+    si
+
+    /// Writes the same 4-byte value `count` times, one after another, such as a color to
+    /// a row of pixels. Much faster than writing each one, if there are many. Unchecked,
+    /// as `write` is.
+    ///
+    /// - to: where the first value goes
+    /// - count: how many values to write
+    /// - value: the value
+    @IF.llvm()
+    fill(to: word, count: word, value: uint) is
+        let first = if count < _FILL_FIRST then count else _FILL_FIRST fi
+
+        for i in 0..int(first) do
+            write(to, i * 4, value)
+        od
+
+        // Copy what is filled so far, twice as much each time, up to a size that stays in
+        // the processor's nearest cache.
+        let filled mut = first * 4w
+        let length = count * 4w
+
+        while filled < length do
+            let most = if filled < _FILL_MOST then filled else _FILL_MOST fi
+            let size = if length - filled < most then length - filled else most fi
+
+            _copy_between(to + filled, to, size)
+            filled = filled + size
+        od
+    si
+
+    // How many values `fill` writes by themselves.
+    @IF.llvm()
+    _FILL_FIRST: word => 16w
+
+    // How many bytes `fill` copies at once, at most.
+    @IF.llvm()
+    _FILL_MOST: word => 8192w
+
+    @IF.llvm()
+    @extern("", "memcpy")
+    _copy_between(destination: word, source: word, length: word) -> word
+
     @IF.llvm()
     @extern("", "strlen")
     _strlen(address: word) -> word
