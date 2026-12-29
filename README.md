@@ -248,6 +248,8 @@ finally
 yrt
 ```
 
+To get a `MOVE` each time the pointer moves to another character without a button held, call `Mouse.start(true)` instead.
+
 `Keyboard.read()` skips what the mouse does. Call `Mouse.stop()` before your program ends, or the terminal keeps sending reports to the shell. Until then, hold Shift to select text with the terminal's own selection. `Mouse.start()` returns false if the terminal can't report the mouse, for example if the output is redirected or the program runs in a browser. On .NET it always returns false, because .NET's console reads the reports as keys. Use the native target, or wasm with Node, to read the mouse.
 
 ### POSIX descriptors - `IO.Posix`

@@ -54,12 +54,15 @@ namespace IO is
         /// Turned the wheel a step away from themselves.
         WHEEL_UP,
         /// Turned the wheel a step towards themselves.
-        WHEEL_DOWN
+        WHEEL_DOWN,
+        /// Moved the pointer to another character without holding a button. Only
+        /// a program that calls `Mouse.start(true)` gets this.
+        MOVE
     si
 
     /// A button of the mouse.
     enum MouseButton is
-        /// No button: the wheel was turned.
+        /// No button: the wheel was turned, or the pointer moved.
         NONE,
         /// The left button.
         LEFT,
@@ -102,10 +105,22 @@ namespace IO is
         _START: string static => "\u001b[?1000h\u001b[?1002h\u001b[?1006h"
         _STOP: string static => "\u001b[?1006l\u001b[?1002l\u001b[?1000l"
 
+        // The same for moves without a button. A terminal that stops
+        // reporting those can stop reporting drags too.
+        _START_MOVES: string static => "\u001b[?1003h"
+        _STOP_MOVES: string static => "\u001b[?1003l\u001b[?1002h"
+
         init() is si
 
         /// Whether the terminal has been asked to report the mouse.
         is_started: bool static
+
+        // Whether the program wants moves without a button, and whether the
+        // terminal has been asked for them.
+        _wants_moves: bool static
+        _is_reporting_moves: bool static
+
+        _takes_moves: bool static => _wants_moves
 
         /// Asks the terminal to report the mouse. The terminal's own selection
         /// of text then needs Shift held in most terminals.
@@ -119,11 +134,30 @@ namespace IO is
         /// `linux`, in a browser, and on .NET, whose console reads the reports
         /// as keys. A terminal that doesn't know the request ignores it, and
         /// `start` can't tell, so true doesn't promise any reports.
-        start() -> bool static is
+        start() -> bool static => start(false)
+
+        /// Asks the terminal to report the mouse, as `start()` does, and also
+        /// each time the pointer moves to another character without a button
+        /// held, if `takes_moves` is true. `Keyboard.read_input` then gives
+        /// `MouseAction.MOVE`, which can be very often.
+        ///
+        /// If the mouse is started already, this only changes whether moves
+        /// are reported.
+        start(takes_moves: bool) -> bool static is
+            _wants_moves = takes_moves
+
             if !is_started /\ !Std.is_output_redirected /\ Keyboard._can_report_mouse then
                 Std.write(_START)
-                Std.out.flush()
                 is_started = true
+            fi
+
+            if is_started /\ takes_moves != _is_reporting_moves then
+                Std.write(if takes_moves then _START_MOVES else _STOP_MOVES fi)
+                _is_reporting_moves = takes_moves
+            fi
+
+            if is_started then
+                Std.out.flush()
             fi
 
             return is_started
@@ -131,7 +165,14 @@ namespace IO is
 
         /// Asks the terminal to stop. It doesn't do anything if `start` didn't.
         stop() static is
+            _wants_moves = false
+
             if is_started then
+                if _is_reporting_moves then
+                    Std.write(_STOP_MOVES)
+                    _is_reporting_moves = false
+                fi
+
                 Std.write(_STOP)
                 Std.out.flush()
                 is_started = false
@@ -444,22 +485,26 @@ namespace IO is
             let number = what & 3
             let is_wheel = (what & 64) != 0
 
+            // A move without a button has the number after the last button.
+            let is_move = !is_wheel /\ number == 3 /\ (what & 32) != 0 /\ Mouse._takes_moves
+
             // Buttons after the third, a wheel that turns sideways, and a move
-            // without a button.
-            if what >= 128 \/ (is_wheel /\ (number > 1 \/ is_release)) \/ (!is_wheel /\ number == 3) then
+            // that the program didn't ask for.
+            if what >= 128 \/ (is_wheel /\ (number > 1 \/ is_release)) \/ (!is_wheel /\ number == 3 /\ !is_move) then
                 return null
             fi
 
             let action =
                 if is_wheel then
                     if number == 0 then MouseAction.WHEEL_UP else MouseAction.WHEEL_DOWN fi
+                elif is_move then MouseAction.MOVE
                 elif is_release then MouseAction.RELEASE
                 elif (what & 32) != 0 then MouseAction.DRAG
                 else MouseAction.PRESS
                 fi
 
             let button =
-                if is_wheel then MouseButton.NONE
+                if is_wheel \/ is_move then MouseButton.NONE
                 elif number == 0 then MouseButton.LEFT
                 elif number == 1 then MouseButton.MIDDLE
                 else MouseButton.RIGHT

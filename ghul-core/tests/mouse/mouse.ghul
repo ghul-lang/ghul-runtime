@@ -27,8 +27,16 @@ if let key = Keyboard.read() then
     write_line("key: {key.character}")
 fi
 
+// Only a program that asks for moves without a button gets them. The input has the same moves before, while and after this asks.
+let is_last mut = false
+
 while let input = Keyboard.read_input(10000) do
     write_line(describe(input))
+
+    if let pressed: Input.KEY = input /\ pressed.key.character == 'm' then
+        is_last = !is_last
+        write_line("started: {Mouse.start(is_last)} {Mouse.is_started}")
+    fi
 od
 
 write_line("ended: {Keyboard.read_input()?} {Keyboard.read_input(0)?} {Keyboard.read()?}")
