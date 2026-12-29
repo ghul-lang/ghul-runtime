@@ -43,6 +43,102 @@ namespace IO is
     /// - alt: whether Alt was held
     struct Key(code: KeyCode public, character: char public, shift: bool public, control: bool public, alt: bool public)
 
+    /// What the user did with the mouse.
+    enum MouseAction is
+        /// Pressed a button.
+        PRESS,
+        /// Released a button.
+        RELEASE,
+        /// Moved the pointer to another character while holding a button.
+        DRAG,
+        /// Turned the wheel a step away from themselves.
+        WHEEL_UP,
+        /// Turned the wheel a step towards themselves.
+        WHEEL_DOWN
+    si
+
+    /// A button of the mouse.
+    enum MouseButton is
+        /// No button: the wheel was turned.
+        NONE,
+        /// The left button.
+        LEFT,
+        /// The middle button, which is often the wheel.
+        MIDDLE,
+        /// The right button.
+        RIGHT
+    si
+
+    /// Something that the user did with the mouse in a terminal.
+    ///
+    /// - action: what it was
+    /// - button: the button that was pressed, released or held
+    /// - row: the row of the character under the pointer, from 0 at the top
+    ///   of the terminal. A terminal can report a place outside itself while
+    ///   a button is held
+    /// - column: its column, from 0 at the left
+    /// - shift: whether Shift was held. Most terminals keep the mouse for
+    ///   themselves then, and don't report it
+    /// - control: whether Control was held
+    /// - alt: whether Alt was held
+    struct MouseEvent(
+        action: MouseAction public, button: MouseButton public, row: int public, column: int public,
+        shift: bool public, control: bool public, alt: bool public
+    )
+
+    /// What `Keyboard.read_input` reads.
+    union Input is
+        /// A key was pressed.
+        KEY(key: Key)
+        /// The user did something with the mouse.
+        MOUSE(event: MouseEvent)
+    si
+
+    /// The mouse in a terminal. After `start`, `Keyboard.read_input` gives what
+    /// the user does with it as well as the keys.
+    class Mouse is
+        // Asks for buttons and the wheel, for moves while a button is held, and
+        // for reports that are written as numbers.
+        _START: string static => "\u001b[?1000h\u001b[?1002h\u001b[?1006h"
+        _STOP: string static => "\u001b[?1006l\u001b[?1002l\u001b[?1000l"
+
+        init() is si
+
+        /// Whether the terminal has been asked to report the mouse.
+        is_started: bool static
+
+        /// Asks the terminal to report the mouse. The terminal's own selection
+        /// of text then needs Shift held in most terminals.
+        ///
+        /// Call `stop` before the program ends, or the terminal goes on
+        /// reporting the mouse to whatever runs next. This starts to read the
+        /// keyboard a key at a time.
+        ///
+        /// Gives false, and doesn't do anything, if the terminal can't: if
+        /// standard input or output isn't a terminal, if `TERM` is `dumb` or
+        /// `linux`, in a browser, and on .NET, whose console reads the reports
+        /// as keys. A terminal that doesn't know the request ignores it, and
+        /// `start` can't tell, so true doesn't promise any reports.
+        start() -> bool static is
+            if !is_started /\ !Std.is_output_redirected /\ Keyboard._can_report_mouse then
+                Std.write(_START)
+                Std.out.flush()
+                is_started = true
+            fi
+
+            return is_started
+        si
+
+        /// Asks the terminal to stop. It doesn't do anything if `start` didn't.
+        stop() static is
+            if is_started then
+                Std.write(_STOP)
+                Std.out.flush()
+                is_started = false
+            fi
+        si
+    si
+
     /// The keyboard, read a key at a time: without waiting for Enter, and
     /// without showing what is typed.
     ///
@@ -72,7 +168,7 @@ namespace IO is
 
         /// Waits for a key and reads it. Null at the end of the input, which
         /// a terminal doesn't reach.
-        read() -> Key? static => _reader.read(-1)
+        read() -> Key? static => _read_key(-1)
 
         /// Reads a key if one is pressed within `wait_ms`, and null if none
         /// is. Null at the end of the input as well, where `available` is
@@ -80,7 +176,32 @@ namespace IO is
         ///
         /// - wait_ms: how long to wait, in milliseconds. Zero or less
         ///   doesn't wait
-        read(wait_ms: int) -> Key? static => _reader.read(if wait_ms > 0 then wait_ms else 0 fi)
+        read(wait_ms: int) -> Key? static => _read_key(if wait_ms > 0 then wait_ms else 0 fi)
+
+        // What the mouse did is passed over.
+        _read_key(wait_ms: int) -> Key? static is
+            while let input = _reader.read(wait_ms) do
+                if let pressed: Input.KEY = input then
+                    return pressed.key
+                fi
+            od
+
+            return null
+        si
+
+        /// Waits for a key, or for the mouse after `Mouse.start`, and reads
+        /// it. Null at the end of the input.
+        read_input() -> Input? static => _reader.read(-1)
+
+        /// Reads a key, or what the mouse did, if there is one within
+        /// `wait_ms`, and null if there isn't.
+        ///
+        /// - wait_ms: how long to wait, in milliseconds. Zero or less
+        ///   doesn't wait
+        read_input(wait_ms: int) -> Input? static => _reader.read(if wait_ms > 0 then wait_ms else 0 fi)
+
+        // Whether the terminal's reports of the mouse get here.
+        _can_report_mouse: bool static => _reader.can_report_mouse
 
         /// Whether `read` would return without waiting: a key has been
         /// pressed, or the input has ended.
@@ -90,8 +211,9 @@ namespace IO is
     // Where Keyboard gets its keys. A negative wait lasts until there is a
     // key or the input ends, and zero doesn't wait.
     trait _KeyReader is
-        read(wait_ms: int) -> Key?
+        read(wait_ms: int) -> Input?
         available: bool
+        can_report_mouse: bool
     si
 
     // The characters keys are decoded from, waited for as a _KeyReader's
@@ -100,6 +222,9 @@ namespace IO is
     trait _KeyCharacters is
         take(wait_ms: int) -> int
         available: bool
+
+        // Whether they come from a terminal.
+        is_terminal: bool
     si
 
     // Decodes the characters a terminal sends into keys.
@@ -111,8 +236,18 @@ namespace IO is
         // escape character is the Escape key itself.
         _SEQUENCE_WAIT_MS: int static => 50
 
+        // The same for the rest of a mouse report, which can't be keys that
+        // the user pressed. A slow connection can split one.
+        _REPORT_WAIT_MS: int static => 1000
+
+        // The largest row or column of a report.
+        _MAX_PLACE: int static => 0xFFFF
+
         // A character taken to see what followed another, and not used.
         _held: int
+
+        // What the sequence that was decoded last says about the mouse.
+        _mouse: MouseEvent?
 
         init(..) is
             _held = NONE
@@ -120,7 +255,13 @@ namespace IO is
 
         available: bool => _held != NONE \/ _characters.available
 
-        read(wait_ms: int) -> Key? is
+        can_report_mouse: bool is
+            let kind = Ghul.ENVIRONMENT.instance["TERM"] ?? ""
+
+            return _characters.is_terminal /\ kind !~ "dumb" /\ kind !~ "linux"
+        si
+
+        read(wait_ms: int) -> Input? is
             do
                 let c = _take(wait_ms)
 
@@ -128,10 +269,14 @@ namespace IO is
                     return null
                 fi
 
-                // A sequence for something other than a known key is passed
-                // over.
+                // A sequence for something other than a known key or the
+                // mouse is passed over.
+                _mouse = null
+
                 if let key = _decode(c) then
-                    return key
+                    return Input.KEY(key)
+                elif let event = _mouse then
+                    return Input.MOUSE(event)
                 fi
             od
         si
@@ -233,6 +378,10 @@ namespace IO is
                         else
                             null
                         fi
+                elif c == int('<') /\ position == 0 /\ number == 0 then
+                    _mouse = _mouse_report()
+
+                    return null
                 elif c >= 64 /\ c <= 126 then
                     if position == 0 then
                         first = number
@@ -254,6 +403,71 @@ namespace IO is
                     number = 0
                 fi
             od
+        si
+
+        // The rest of a mouse report, after `<`: what happened, the column and
+        // the row, separated by `;`, then `M`, or `m` for a released button.
+        // Null if it is cut off, or is something that MouseEvent doesn't have.
+        _mouse_report() -> MouseEvent? is
+            let numbers = Collections.LIST[int]([0, 0, 0])
+            let position mut = 0
+            let is_negative mut = false
+
+            do
+                let c = _take(_REPORT_WAIT_MS)
+
+                if c >= int('0') /\ c <= int('9') then
+                    if position < 3 /\ !is_negative then
+                        numbers[position] = Ghul.Math.min(numbers[position] * 10 + c - int('0'), _MAX_PLACE)
+                    fi
+                elif c == int('-') then
+                    is_negative = true
+                elif c == int(';') then
+                    position = position + 1
+                    is_negative = false
+                elif position == 2 /\ (c == int('M') \/ c == int('m')) then
+                    return _mouse_event(numbers[0], numbers[1], numbers[2], c == int('m'))
+                else
+                    // It could be the start of the next sequence.
+                    if c == 27 then
+                        _held = c
+                    fi
+
+                    return null
+                fi
+            od
+        si
+
+        // `what` has the button in its lowest two bits, then 4 for Shift, 8 for
+        // Alt, 16 for Control, 32 for a move and 64 for the wheel.
+        _mouse_event(what: int, column: int, row: int, is_release: bool) -> MouseEvent? is
+            let number = what & 3
+            let is_wheel = (what & 64) != 0
+
+            // Buttons after the third, a wheel that turns sideways, and a move
+            // without a button.
+            if what >= 128 \/ (is_wheel /\ (number > 1 \/ is_release)) \/ (!is_wheel /\ number == 3) then
+                return null
+            fi
+
+            let action =
+                if is_wheel then
+                    if number == 0 then MouseAction.WHEEL_UP else MouseAction.WHEEL_DOWN fi
+                elif is_release then MouseAction.RELEASE
+                elif (what & 32) != 0 then MouseAction.DRAG
+                else MouseAction.PRESS
+                fi
+
+            let button =
+                if is_wheel then MouseButton.NONE
+                elif number == 0 then MouseButton.LEFT
+                elif number == 1 then MouseButton.MIDDLE
+                else MouseButton.RIGHT
+                fi
+
+            return MouseEvent(
+                action, button, Ghul.Math.max(0, row - 1), Ghul.Math.max(0, column - 1),
+                (what & 4) != 0, (what & 16) != 0, (what & 8) != 0)
         si
 
         // A key whose sequence ends in a letter.

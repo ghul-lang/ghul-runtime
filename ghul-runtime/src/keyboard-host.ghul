@@ -7,9 +7,10 @@ namespace IO is
     // otherwise counts whole lines.
     class _HOST_KEY_CHARACTERS: _KeyCharacters is
         _ended: bool
+        is_terminal: bool
 
         init() is
-            _read_keys(true)
+            is_terminal = _read_keys(true)
         si
 
         available: bool => _ended \/ Std.has_pending_input()

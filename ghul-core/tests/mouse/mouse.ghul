@@ -1,0 +1,34 @@
+// Mouse reports decoded from redirected standard input, among keys. Some of
+// them are cut off, damaged or for something that isn't reported.
+
+use default
+use IO.Input
+use IO.Keyboard
+use IO.KeyCode
+use IO.Mouse
+
+describe(input: Input) -> string =>
+    case input
+    when pressed: Input.KEY then
+        if pressed.key.code == KeyCode.CHARACTER then "'{pressed.key.character}'" else "{pressed.key.code}" fi
+    when mouse: Input.MOUSE then (
+        let e = mouse.event;
+        let held = "{if e.control then " control" else "" fi}{if e.alt then " alt" else "" fi}{if e.shift then " shift" else "" fi}";
+        "{e.action} {e.button} {e.row},{e.column}{held}"
+    )
+    esac
+
+// Redirected input isn't a terminal.
+write_line("started: {Mouse.start()} {Mouse.is_started}")
+Mouse.stop()
+
+// `read` passes over the first report, which is before the first key.
+if let key = Keyboard.read() then
+    write_line("key: {key.character}")
+fi
+
+while let input = Keyboard.read_input(10000) do
+    write_line(describe(input))
+od
+
+write_line("ended: {Keyboard.read_input()?} {Keyboard.read_input(0)?} {Keyboard.read()?}")
