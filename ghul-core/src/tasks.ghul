@@ -1057,9 +1057,13 @@ namespace Concurrency is
             yrt
         si
 
-        // Delays and the inbox are looked at each time the work that was
-        // queued has run, so work that goes on queueing more keeps neither
-        // waiting.
+        // How many pieces of work run between two looks at the delays and
+        // the inbox. A look costs about as much as the smallest piece.
+        TURNS_BETWEEN_LOOKS: int static => 16
+
+        // Delays and the inbox are looked at whenever nothing is queued, and
+        // after every few pieces of work, so work that goes on queueing more
+        // keeps neither waiting.
         _run_until(state: TASK_STATE) is
             let turns mut = 0
 
@@ -1075,9 +1079,9 @@ namespace Concurrency is
                 let due = _complete_due_timers()
                 let arrived = _take_from_inbox()
 
-                turns = _ready.count
+                turns = TURNS_BETWEEN_LOOKS
 
-                if turns > 0 \/ due \/ arrived then
+                if _ready.count > 0 \/ due \/ arrived then
                     continue
                 fi
 
