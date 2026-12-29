@@ -880,11 +880,13 @@ namespace Concurrency is
         keeping_scope(work: () -> void) -> () -> void static is
             let scope = Ghul.Internal.THREAD_LOCALS.current.scope
 
-            if !scope? then
-                return work
-            fi
+            return if scope? then _in_scope(work, scope) else work fi
+        si
 
-            return () is
+        // Apart from `keeping_scope`, so that one allocates nothing where
+        // there is no scope.
+        _in_scope(work: () -> void, scope: object) -> () -> void static =>
+            () is
                 let locals = Ghul.Internal.THREAD_LOCALS.current
                 let outside = locals.scope
 
@@ -896,7 +898,6 @@ namespace Concurrency is
                     locals.scope = outside
                 yrt
             si
-        si
 
         /// Completes `state` once `milliseconds` have passed.
         ///
