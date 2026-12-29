@@ -1,0 +1,27 @@
+started: false false
+key: k
+PRESS LEFT 0,0
+RELEASE LEFT 0,0
+PRESS MIDDLE 23,79
+PRESS RIGHT 5,4
+DRAG LEFT 7,6
+DRAG RIGHT 7,6
+WHEEL_UP NONE 19,9
+WHEEL_DOWN NONE 19,9
+PRESS LEFT 1,1 shift
+PRESS LEFT 1,1 alt
+PRESS LEFT 1,1 control
+WHEEL_UP NONE 1,1 control alt shift
+'a'
+PRESS LEFT 299,65534
+DRAG LEFT 0,0
+DRAG LEFT 2,0
+'b'
+'c'
+'d'
+UP
+PRESS LEFT 3,3
+ENTER
+RIGHT
+'e'
+ended: false false false

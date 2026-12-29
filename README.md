@@ -195,6 +195,33 @@ od
 
 The terminal goes back to normal when the program ends.
 
+To read the mouse as well, call `Mouse.start()` and read with `Keyboard.read_input()`, which gives an `IO.Input`: a `KEY` or a `MOUSE`. A `MOUSE` has an `IO.MouseEvent`, which holds what the user did, the button, and the row and column of the character under the pointer. Rows and columns count from 0:
+
+```ghul
+use default
+use IO.Input
+use IO.Keyboard
+use IO.KeyCode
+use IO.Mouse
+
+if !Mouse.start() then write_line("this terminal can't report the mouse") fi
+
+try
+    while let input = Keyboard.read_input() do
+        case input
+        when pressed: Input.KEY then
+            if pressed.key.code == KeyCode.ESCAPE then break fi
+        when mouse: Input.MOUSE then
+            write_line("{mouse.event.action} at row {mouse.event.row}, column {mouse.event.column}")
+        esac
+    od
+finally
+    Mouse.stop()
+yrt
+```
+
+`Keyboard.read()` skips what the mouse does. Call `Mouse.stop()` before your program ends, or the terminal keeps sending reports to the shell. Until then, hold Shift to select text with the terminal's own selection. `Mouse.start()` returns false if the terminal can't report the mouse, for example if the output is redirected or the program runs in a browser. On .NET it always returns false, because .NET's console reads the reports as keys. Use the native target, or wasm with Node, to read the mouse.
+
 ### POSIX descriptors - `IO.Posix`
 
 `IO.Posix.Descriptor` reads and writes a POSIX descriptor through `IO.Receiver` and `IO.Sender` without blocking the thread: a pipe, a FIFO, a terminal or a socket. `Posix.open(path, access)` opens a path, usually a FIFO made with `Posix.make_fifo`; `Posix.adopt(number)` takes a number the caller opened and closes it on dispose; `Posix.borrow(number)` and `standard_input`, `standard_output` and `standard_error` leave it open. The flags of a descriptor this program didn't open are never changed: on llvm, a pipe, FIFO or terminal is reopened through `/proc/self/fd` to get a non-blocking description of its own, and a socket is read and written with `MSG_DONTWAIT`. A regular file is accepted, and each operation on it completes on the calling thread. It runs on llvm and on .NET under Linux and macOS, where each operation waits on a thread-pool thread; Windows and wasm answer `IO.Error.UNSUPPORTED`. A write to a pipe whose reader has gone answers `IO.Error.BROKEN`, because from the first descriptor on this program ignores `SIGPIPE`.

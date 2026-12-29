@@ -20,7 +20,10 @@ namespace IO is
 
         available: bool => Std.key_available
 
-        read(wait_ms: int) -> Key? is
+        // The console would read each character of a report as a key.
+        can_report_mouse: bool => false
+
+        read(wait_ms: int) -> Input? is
             if wait_ms >= 0 then
                 let deadline = System.Environment.tick_count64 + long(wait_ms)
 
@@ -35,7 +38,7 @@ namespace IO is
                 od
             fi
 
-            return key_of(Std.read_key(true))
+            return Input.KEY(key_of(Std.read_key(true)))
         si
 
         // The Key for one the console read.
@@ -97,6 +100,7 @@ namespace IO is
     // be given a timeout, so a thread of its own reads it ahead.
     class _REDIRECTED_KEY_CHARACTERS: _KeyCharacters is
         _waiting: Collections.QUEUE[int]
+        is_terminal: bool => false
         _ended: bool
 
         init() is
