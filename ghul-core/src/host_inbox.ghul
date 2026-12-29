@@ -43,6 +43,10 @@ namespace Ghul.Internal is
         // Moves the work of every completion the host has delivered onto
         // `ready`, answering whether there was any.
         take(ready: QUEUE[() -> void]) -> bool static is
+            if !is_waiting then
+                return false
+            fi
+
             let moved mut = false
             let id mut = _take()
 

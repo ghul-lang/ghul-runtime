@@ -1,0 +1,7 @@
+{
+    "name": "cancellation",
+    "targets": ["wasm", "llvm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

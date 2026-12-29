@@ -243,7 +243,7 @@ namespace Process is
         /// code, or 128 plus the signal's number where a signal ended it.
         /// It says nothing about `output` and `error`, which can still hold
         /// what the program wrote: read them to their end as well.
-        exited: Future[int] => _handle.exited
+        exited: Future[int] => Concurrency.cancellable(_handle.exited)
 
         /// The exit status once this program has seen the child end, or
         /// null until then.
@@ -258,21 +258,9 @@ namespace Process is
                 return _handle.exited.result
             fi
 
-            let first = Concurrency.Completer[int?]()
+            let waited = await Concurrency.timeout(milliseconds, () => exited)
 
-            Concurrency.detach(_when_exited(first))
-            Concurrency.detach(_when_waited(first, milliseconds))
-
-            return await first.task
-        si
-
-        _when_exited(first: Concurrency.Completer[int?]) -> Future is
-            first.try_set_result(await _handle.exited)
-        si
-
-        _when_waited(first: Concurrency.Completer[int?], milliseconds: int) -> Future is
-            await Concurrency.sleep(milliseconds)
-            first.try_set_result(null)
+            return if waited? then waited! else null fi
         si
 
         /// Ends the program at once: SIGKILL, or TerminateProcess on .NET
@@ -336,7 +324,9 @@ namespace Process is
     /// Runs `command` and answers when the program has ended, with what it
     /// wrote to its output and error. A stream the command shares or
     /// discards reads as empty in the `Output`, and a piped standard input
-    /// is closed at once, so the program reads its end.
+    /// is closed at once, so the program reads its end. If the scope this
+    /// runs in is cancelled, the program and every program it started are
+    /// killed.
     ///
     /// - command: what to run
     run(command: Command) -> Future[Result[Output, Error]] => _run(command, null, 0)
@@ -387,6 +377,9 @@ namespace Process is
             await sent
 
             return Result.OK[Output, Error](Output(exit_code, (await output) ?? "", (await error) ?? "", timed_out))
+        catch e: Concurrency.CancelledException
+            child.kill_tree()
+            throw e
         finally
             child.dispose()
         yrt
@@ -555,7 +548,7 @@ namespace Ghul.Internal is
         _process: System.Diagnostics.Process
 
         init(process: System.Diagnostics.Process, input: IO.Sender, output: IO.Receiver, error: IO.Receiver) is
-            super.init(process.id, input, output, error, _exit_code(process))
+            super.init(process.id, input, output, error, Concurrency.CANCEL_SCOPE.run_in(null, () => _exit_code(process)))
             _process = process
         si
 
@@ -608,17 +601,22 @@ namespace Ghul.Internal is
         _buffer: ARRAY[ubyte]
         _receiving: bool
         _closed: bool
-        _waiting: Concurrency.Completer[Result[int, Error]]?
+        _reading: KEPT_OPERATION[Result[int, Error]]
 
         input: IO.Bytes public
 
         init(stream: IO.Stream) is
             _stream = stream
             _buffer = LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
+            _reading = KEPT_OPERATION[Result[int, Error]]()
             input = IO.Bytes()
         si
 
         receive() -> Future[Result[int, Error]] is
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
             if _closed then
                 return Result.ERROR[int, Error](Error.CLOSED)
             fi
@@ -630,12 +628,7 @@ namespace Ghul.Internal is
             _receiving = true
 
             try
-                let first = Concurrency.Completer[Result[int, Error]]()
-                _waiting = first
-
-                Concurrency.detach(_read(first))
-
-                let got = await first.task
+                let got = await _reading.next(() => _read())
 
                 if _closed then
                     return Result.ERROR[int, Error](Error.CLOSED)
@@ -647,22 +640,17 @@ namespace Ghul.Internal is
 
                 return got
             finally
-                _waiting = null
                 _receiving = false
             yrt
         si
 
-        _read(first: Concurrency.Completer[Result[int, Error]]) -> Future is
-            let wait = WAIT.start(_ is si)
-
+        _read() -> Future[Result[int, Error]] is
             try
-                let got = await _stream.read_async(System.Memory[ubyte](_buffer, 0, _buffer.count), wait.token)
-
-                first.try_set_result(Result.OK[int, Error](got))
+                return Result.OK[int, Error](await _stream.read_async(System.Memory[ubyte](_buffer, 0, _buffer.count), System.Threading.CancellationToken.none))
             catch e: Ghul.ObjectDisposedException
-                first.try_set_result(Result.ERROR[int, Error](Error.CLOSED))
+                return Result.ERROR[int, Error](Error.CLOSED)
             catch e: IO.IOException
-                first.try_set_result(Result.ERROR[int, Error](if _closed then Error.CLOSED else Error.OTHER(e.message) fi))
+                return Result.ERROR[int, Error](if _closed then Error.CLOSED else Error.OTHER(e.message) fi)
             yrt
         si
 
@@ -678,9 +666,7 @@ namespace Ghul.Internal is
 
             _closed = true
 
-            if let waiting = _waiting then
-                waiting.try_set_result(Result.ERROR[int, Error](Error.CLOSED))
-            fi
+            _reading.finish(Result.ERROR[int, Error](Error.CLOSED))
 
             try
                 _stream.dispose()
@@ -696,6 +682,9 @@ namespace Ghul.Internal is
         _sending: bool
         _closed: bool
 
+        // Whether a send was cancelled, so the write can still be going on.
+        _abandoned: bool
+
         output: IO.Bytes public
 
         init(stream: IO.Stream) is
@@ -704,8 +693,14 @@ namespace Ghul.Internal is
         si
 
         flush() -> Future[Result[unit, Error]] is
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
             if _closed then
                 return Result.ERROR[unit, Error](Error.CLOSED)
+            elif _abandoned then
+                return Result.ERROR[unit, Error](Error.BROKEN)
             fi
 
             if _sending then
@@ -715,13 +710,16 @@ namespace Ghul.Internal is
             _sending = true
 
             let bytes = output.take(output.count)
-            let wait = WAIT.start(_ is si)
 
             try
-                await _stream.write_async(System.ReadOnlyMemory[ubyte](bytes, 0, bytes.count), wait.token)
-                await _stream.flush_async(wait.token)
+                // A write blocks a thread-pool thread, and nothing interrupts
+                // it, so only the wait for it can be cancelled.
+                await Concurrency.cancellable(Concurrency.CANCEL_SCOPE.run_in(null, () => _write(bytes)))
 
                 return Result.OK[unit, Error](unit())
+            catch e: Concurrency.CancelledException
+                _abandoned = true
+                throw e
             catch e: Ghul.ObjectDisposedException
                 return Result.ERROR[unit, Error](Error.CLOSED)
             catch e: IO.IOException
@@ -740,6 +738,11 @@ namespace Ghul.Internal is
             finally
                 _sending = false
             yrt
+        si
+
+        _write(bytes: ARRAY[ubyte]) -> Future is
+            await _stream.write_async(System.ReadOnlyMemory[ubyte](bytes, 0, bytes.count), System.Threading.CancellationToken.none)
+            await _stream.flush_async(System.Threading.CancellationToken.none)
         si
 
         send(text: string) -> Future[Result[unit, Error]] => STREAMS.send(self, text)

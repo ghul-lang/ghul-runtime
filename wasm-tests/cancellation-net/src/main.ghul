@@ -1,0 +1,185 @@
+// Cancelled network waits: what arrives after a wait was cancelled, or at
+// the same moment, goes to the next wait.
+use default
+use Net
+use Ghul.Result
+use Concurrency.Future
+use Concurrency.Scope
+use Concurrency.pause
+use Concurrency.sleep
+use Concurrency.timeout
+
+// The line that was received, or the failure.
+said(result: Result[string?, IO.Error]) -> string =>
+    case result
+    when failed: Result.ERROR[string?, IO.Error] then "{failed.error}"
+    else "{result!}"
+    esac
+
+pair() -> Future[(Tcp.Connection, Tcp.Connection)] is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let accepted = listener.accept()
+    let client = await Tcp.connect(listener.endpoint)!
+
+    return (await accepted!, client)
+si
+
+receiving() -> Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    write_line("nothing arrives: {said(await timeout(20, () => server.receive_line()))}")
+    write_line("again: {said(await timeout(20, () => server.receive_line()))}")
+
+    await client.send_line("late")!
+    await sleep(20)
+    write_line("the next receive: {said(await timeout(60000, () => server.receive_line()))}")
+
+    // Part of a line has arrived when the limit is over. It isn't lost.
+    await client.send("first ")!
+    write_line("part of a line: {said(await timeout(40, () => server.receive_line()))}")
+    await client.send_line("second")!
+    write_line("the whole line: {said(await server.receive_line())}")
+si
+
+always_ready(server: Tcp.Connection) -> Future[Result[unit, IO.Error]] is
+    do
+        await server.receive()!
+        server.input.take(server.input.count)
+    od
+
+    return Result.OK(unit())
+si
+
+sends_until(client: Tcp.Connection, stop: () -> bool) -> Future is
+    let block = repeat(97ub, 60000) |> ARRAY()
+
+    while !stop() do
+        await client.send(block)!
+    od
+si
+
+busy() -> Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    let is_over mut = false
+    let sending = sends_until(client, () => is_over)
+
+    write_line("a peer that never stops: {await timeout(40, () => always_ready(server))}")
+    is_over = true
+
+    while !sending.is_completed do
+        let _ = await timeout(5, () => server.receive())
+        server.input.take(server.input.count)
+    od
+
+    await sending
+si
+
+accepting() -> Future is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+
+    write_line("nobody connects: {await timeout(20, () => listener.accept()) |> describe()}")
+
+    let client = use await Tcp.connect(listener.endpoint)!
+    let server = use await listener.accept()!
+
+    await client.send_line("hello")!
+    write_line("the next accept: {said(await server.receive_line())}")
+si
+
+describe(result: Result[Tcp.Connection, IO.Error]) -> string =>
+    case result
+    when failed: Result.ERROR[Tcp.Connection, IO.Error] then "{failed.error}"
+    else "a connection"
+    esac
+
+accepting_races() -> Future is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+    let served mut = 0
+
+    for i in 0..40 do
+        let scope = Scope()
+        let accepting = scope.run(() => listener.accept())
+        let connecting = Tcp.connect(listener.endpoint)
+
+        for _ in 0..(i % 8) do
+            await pause()
+        od
+
+        if i % 2 == 1 then
+            await sleep(1)
+        fi
+
+        scope.cancel()
+
+        let accepted = await accepting
+        let client = use await connecting!
+        let server = use if accepted? then (accepted!)! else await listener.accept()! fi
+
+        await client.send_line("{i}")!
+
+        if (await server.receive_line()!)! =~ "{i}" then
+            served = served + 1
+        fi
+    od
+
+    write_line("connections made as the accept is cancelled: {served} of 40 served")
+si
+
+receiving_races() -> Future is
+    let (server, client) = await pair()
+    use server
+    use client
+
+    let in_order mut = 0
+
+    for i in 0..100 do
+        let scope = Scope()
+        let receiving = scope.run(() => server.receive_line())
+        let sending = client.send_line("{i}")
+
+        for _ in 0..(i % 8) do
+            await pause()
+        od
+
+        if i % 10 == 9 then
+            await sleep(1)
+        fi
+
+        scope.cancel()
+
+        let received = await receiving
+        await sending!
+
+        let line = if received? then (received!)! else await server.receive_line()! fi
+
+        if line! =~ "{i}" then
+            in_order = in_order + 1
+        fi
+    od
+
+    write_line("lines sent as the receive is cancelled: {in_order} of 100 in order")
+si
+
+closing() -> Future is
+    let (server, client) = await pair()
+
+    let _ = await timeout(10, () => server.receive_line())
+
+    let receiving = server.receive_line()
+
+    server.close()
+    write_line("closed after a cancelled receive: {said(await receiving)}")
+    client.close()
+si
+
+receiving().wait()
+busy().wait()
+accepting().wait()
+accepting_races().wait()
+receiving_races().wait()
+closing().wait()

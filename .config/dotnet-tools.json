@@ -24,7 +24,7 @@
       "rollForward": false
     },
     "ghul.compiler": {
-      "version": "97.26.2",
+      "version": "97.29.12",
       "commands": [
         "ghul-compiler"
       ],

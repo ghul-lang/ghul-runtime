@@ -1,0 +1,348 @@
+// Cancellation scopes and time limits: each check is a function that says
+// what it saw, in an order that doesn't depend on how fast anything runs.
+use IO.Std.write_line
+use Ghul.Result
+use Concurrency.Future
+use Concurrency.CancelledException
+use Concurrency.Channel
+use Concurrency.Completer
+use Concurrency.Mutex
+use Concurrency.Scope
+use Concurrency.Semaphore
+use Concurrency.pause
+use Concurrency.sleep
+use Concurrency.timeout
+
+LONG: int => 60_000
+
+answer_after(milliseconds: int, value: int) -> Future[int] is
+    await sleep(milliseconds)
+    return value
+si
+
+nap(milliseconds: int) -> Future is
+    await sleep(milliseconds)
+si
+
+io_after(milliseconds: int) -> Future[Result[string, IO.Error]] is
+    await sleep(milliseconds)
+    return Result.ERROR[string, IO.Error](IO.Error.CLOSED)
+si
+
+cancel_after(milliseconds: int, scope: Scope) -> Future is
+    await sleep(milliseconds)
+    scope.cancel()
+si
+
+results() -> Future is
+    write_line("in time: {await timeout(LONG, () => answer_after(1, 7))}")
+    write_line("late: {await timeout(20, () => answer_after(LONG, 7))}")
+    write_line("no result, in time: {await timeout(LONG, () => nap(1))}")
+    write_line("no result, late: {await timeout(20, () => nap(LONG))}")
+    write_line("a Result, in time: {await timeout(LONG, () => io_after(1))}")
+    write_line("a Result, late: {await timeout(20, () => io_after(LONG))}")
+    write_line("no time: {await timeout(0, () => answer_after(LONG, 7))}")
+si
+
+clean_up(log: Collections.LIST[string]) -> Future[int] is
+    try
+        await sleep(LONG)
+        return 1
+    finally
+        log.add("finally ran")
+    yrt
+si
+
+unwinding() -> Future is
+    let log = Collections.LIST[string]()
+    let result = await timeout(20, () => clean_up(log))
+
+    write_line("unwinding: {result}, {log}")
+si
+
+fail_soon() -> Future[int] is
+    await sleep(1)
+    throw Ghul.InvalidOperationException("its own failure")
+si
+
+failures() -> Future is
+    try
+        let _ = await timeout(LONG, () => fail_soon())
+        write_line("failure: lost")
+    catch e: Ghul.InvalidOperationException
+        write_line("failure: {e.message}")
+    yrt
+si
+
+inner_first() -> Future[string] is
+    let inner = await timeout(20, () => answer_after(LONG, 1))
+
+    await sleep(1)
+    return "inner {inner}, and the outer body went on"
+si
+
+outer_first(log: Collections.LIST[string]) -> Future[string] is
+    let inner = await timeout(LONG, () => answer_after(LONG, 1))
+
+    log.add("inner answered {inner}")
+    return "not reached"
+si
+
+nesting() -> Future is
+    let log = Collections.LIST[string]()
+
+    write_line("inner limit first: {await timeout(LONG, () => inner_first())}")
+    write_line("outer limit first: {await timeout(20, () => outer_first(log))}, {log}")
+
+    // Both are over at the same moment: the outer one wins.
+    write_line("both at once: {await timeout(20, () => outer_first_equal(log))}, {log}")
+si
+
+outer_first_equal(log: Collections.LIST[string]) -> Future[string] is
+    let inner = await timeout(20, () => compute_then_wait(60))
+
+    log.add("inner answered {inner}")
+    return "not reached"
+si
+
+compute_then_wait(milliseconds: int) -> Future[int] is
+    spin(milliseconds)
+    await sleep(LONG)
+    return 1
+si
+
+spin(milliseconds: int) is
+    let end = Time.monotonic_ms() + cast long(milliseconds)
+
+    while Time.monotonic_ms() < end do
+    od
+si
+
+catches_once(log: Collections.LIST[string]) -> Future[int] is
+    try
+        await sleep(LONG)
+    catch _: CancelledException
+        log.add("caught")
+    yrt
+
+    return 5
+si
+
+catches_always(log: Collections.LIST[string]) -> Future[int] is
+    for i in 0..3 do
+        try
+            await sleep(LONG)
+        catch _: CancelledException
+            log.add("caught {i}")
+        yrt
+    od
+
+    await pause()
+    log.add("not reached")
+    return 5
+si
+
+going_on() -> Future is
+    let log = Collections.LIST[string]()
+
+    write_line("catches it and answers: {await timeout(20, () => catches_once(log))}, {log}")
+
+    log.clear()
+    write_line("catches it and waits again: {await timeout(20, () => catches_always(log))}, {log}")
+si
+
+pauses_for_ever() -> Future is
+    do
+        await pause()
+    od
+si
+
+computing() -> Future is
+    write_line("a loop over pause: {await timeout(20, () => pauses_for_ever())}")
+    write_line("computes past the limit, then waits: {await timeout(20, () => compute_then_wait(60))}")
+si
+
+waits_for_both(mutex: Mutex, log: Collections.LIST[string]) -> Future[int] is
+    let first = answer_after(LONG, 1)
+    let second = mutex.acquire()
+
+    try
+        await first
+    catch _: CancelledException
+        log.add("first cancelled")
+    yrt
+
+    try
+        await second
+    catch _: CancelledException
+        log.add("second cancelled")
+    yrt
+
+    return 0
+si
+
+scopes() -> Future is
+    let scope = Scope()
+    let log = Collections.LIST[string]()
+    let mutex = Mutex()
+
+    await mutex.acquire()
+
+    let both = scope.run(() => waits_for_both(mutex, log))
+    let other = scope.run(() => nap(LONG))
+    let outside = answer_after(40, 3)
+
+    write_line("cancelled before: {scope.is_cancelled}")
+    await cancel_after(20, scope)
+    write_line("two bodies in one scope: {await both}, {await other}, {log}")
+    write_line("outside the scope: {await outside}, cancelled after: {scope.is_cancelled}")
+    write_line("run after it was cancelled: {await scope.run(() => answer_after(LONG, 1))}")
+    write_line("no wait after it was cancelled: {await scope.run(() => at_once())}")
+
+    mutex.release()
+    write_line("the mutex is free: {mutex.try_lock()}")
+si
+
+at_once() -> Future[int] is
+    return 9
+si
+
+permits() -> Future is
+    // The permit is given at the same moment as the cancellation, in both
+    // orders. One of the two has it.
+    let semaphore = Semaphore(1)
+    let first = Scope()
+
+    await semaphore.acquire()
+    let waiting = first.run(() => semaphore.acquire())
+    semaphore.release()
+    first.cancel()
+    write_line("permit, then cancelled: {await waiting}, {semaphore.available} left")
+
+    let second = Scope()
+    let waiting_again = second.run(() => semaphore.acquire())
+    second.cancel()
+    semaphore.release()
+    write_line("cancelled, then permit: {await waiting_again}, {semaphore.available} left")
+
+    let channel = Channel[int]()
+    let third = Scope()
+    let value = third.run(() => channel.receive())
+    channel.send(1)
+    third.cancel()
+    write_line("value, then cancelled: {await value}")
+
+    let fourth = Scope()
+    let no_value = fourth.run(() => channel.receive())
+    fourth.cancel()
+    channel.send(2)
+    write_line("cancelled, then value: {await no_value}, the next receive gets {await channel.receive()}")
+si
+
+left_running(log: Collections.LIST[string]) -> Future is
+    await sleep(40)
+    log.add("went on")
+si
+
+leaves_one(log: Collections.LIST[string]) -> Future[int] is
+    let _ = left_running(log)
+    await sleep(1)
+    return 1
+si
+
+detaches(log: Collections.LIST[string]) -> Future[int] is
+    Concurrency.detach(cancelled_or_not(log, "a future"))
+    Concurrency.detach(() => cancelled_or_not(log, "a body"))
+    await sleep(LONG)
+    return 1
+si
+
+cancelled_or_not(log: Collections.LIST[string], name: string) -> Future is
+    try
+        await sleep(60)
+        log.add("{name} went on")
+    catch e: CancelledException
+        log.add("{name} was cancelled")
+        throw e
+    yrt
+si
+
+detaching() -> Future is
+    let log = Collections.LIST[string]()
+
+    write_line("leaves one running: {await timeout(LONG, () => leaves_one(log))}")
+    await sleep(80)
+    write_line("what it left: {log}")
+
+    log.clear()
+    write_line("leaves one, and the outer limit is over: {await timeout(20, () => leaves_and_waits(log))}, {log}")
+
+    log.clear()
+    write_line("detaches: {await timeout(20, () => detaches(log))}")
+    await sleep(100)
+    write_line("what it detached: {log}")
+si
+
+leaves_and_waits(log: Collections.LIST[string]) -> Future is
+    let left = Collections.LIST[Future]()
+
+    let _ = await timeout(LONG, () => starts_one(log, left))
+    await left[0]
+si
+
+starts_one(log: Collections.LIST[string], left: Collections.LIST[Future]) -> Future[int] is
+    left.add(cancelled_or_not_long(log))
+    return 1
+si
+
+cancelled_or_not_long(log: Collections.LIST[string]) -> Future is
+    try
+        await sleep(LONG)
+    catch e: CancelledException
+        log.add("what it left was cancelled")
+        throw e
+    yrt
+si
+
+others() -> Future is
+    let completer = Completer[int]()
+
+    write_line("a completer: {await timeout(20, () => Concurrency.cancellable(completer.task))}")
+    completer.set_result(4)
+    write_line("completed later: {await completer.task}")
+
+    let plain = Completer()
+
+    write_line("a plain completer: {await timeout(20, () => Concurrency.cancellable(plain.task))}")
+    write_line("cancellable outside a scope: {await Concurrency.cancellable(answer_after(1, 6))}")
+si
+
+pause_until(stop: () -> bool) -> Future is
+    while !stop() do
+        await pause()
+    od
+si
+
+starving() -> Future is
+    // A loop over pause always has work queued. A sleep beside it still
+    // ends.
+    let is_over mut = false
+    let looping = pause_until(() => is_over)
+
+    await sleep(20)
+    is_over = true
+    await looping
+    write_line("a sleep beside a loop over pause: ended")
+si
+
+results().wait()
+unwinding().wait()
+failures().wait()
+nesting().wait()
+going_on().wait()
+computing().wait()
+scopes().wait()
+permits().wait()
+detaching().wait()
+others().wait()
+starving().wait()

@@ -179,14 +179,14 @@ namespace Concurrency is
         run(action: () -> void) -> Future static is
             let task = Future()
 
-            SCHEDULER.post(() is
+            SCHEDULER.post(SCHEDULER.keeping_scope(() is
                 try
                     action()
                     task.state.complete()
                 catch e: Ghul.Exception
                     task.state.fail(e)
                 yrt
-            si)
+            si))
 
             return task
         si
@@ -219,13 +219,13 @@ namespace Concurrency is
         run[T](function: () -> T) -> Future[T] static is
             let task = Future[T]()
 
-            SCHEDULER.post(() is
+            SCHEDULER.post(SCHEDULER.keeping_scope(() is
                 try
                     task.set_result(function())
                 catch e: Ghul.Exception
                     task.state.fail(e)
                 yrt
-            si)
+            si))
 
             return task
         si
@@ -754,7 +754,7 @@ namespace Concurrency is
         await_on_completed[A: NotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
-            awaiter!.on_completed(() is machine.move_next() si)
+            awaiter!.on_completed(SCHEDULER.keeping_scope(() is machine.move_next() si))
         si
 
         /// Resumes the function once `awaiter` completes.
@@ -764,7 +764,7 @@ namespace Concurrency is
         await_unsafe_on_completed[A: CriticalNotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
-            awaiter!.unsafe_on_completed(() is machine.move_next() si)
+            awaiter!.unsafe_on_completed(SCHEDULER.keeping_scope(() is machine.move_next() si))
         si
     si
 
@@ -815,7 +815,7 @@ namespace Concurrency is
         await_on_completed[A: NotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
-            awaiter!.on_completed(() is machine.move_next() si)
+            awaiter!.on_completed(SCHEDULER.keeping_scope(() is machine.move_next() si))
         si
 
         /// Resumes the function once `awaiter` completes.
@@ -825,7 +825,7 @@ namespace Concurrency is
         await_unsafe_on_completed[A: CriticalNotifyCompletion, S: AsyncStateMachine](awaiter: A ref, state_machine: S ref) is
             let machine = state_machine!
 
-            awaiter!.unsafe_on_completed(() is machine.move_next() si)
+            awaiter!.unsafe_on_completed(SCHEDULER.keeping_scope(() is machine.move_next() si))
         si
     si
 
@@ -870,6 +870,34 @@ namespace Concurrency is
             _here._ready.enqueue(work)
         si
 
+        /// The calling thread's scheduler.
+        here: SCHEDULER static => _here
+
+        /// Wraps `work` so that it runs in the calling code's cancellation
+        /// scope, where that is in one.
+        ///
+        /// - work: what to run
+        keeping_scope(work: () -> void) -> () -> void static is
+            let scope = Ghul.Internal.THREAD_LOCALS.current.scope
+
+            if !scope? then
+                return work
+            fi
+
+            return () is
+                let locals = Ghul.Internal.THREAD_LOCALS.current
+                let outside = locals.scope
+
+                locals.scope = scope
+
+                try
+                    work()
+                finally
+                    locals.scope = outside
+                yrt
+            si
+        si
+
         /// Completes `state` once `milliseconds` have passed.
         ///
         /// - milliseconds: how long to wait
@@ -893,6 +921,17 @@ namespace Concurrency is
             od
 
             return false
+        si
+
+        /// Takes `state`, which has completed, off this scheduler's clock.
+        /// Any thread can call it. Only the scheduler's own thread changes
+        /// the clock, so it finds later what another thread completed.
+        ///
+        /// - state: what `after` was to complete
+        drop_delay(state: TASK_STATE) is
+            if _here == self then
+                cancel_delay(state)
+            fi
         si
 
         /// The calling thread's inbox, made the first time, counting one
@@ -954,7 +993,9 @@ namespace Concurrency is
 
         @IF.llvm()
         _run_ready(milliseconds: long) is
+            _complete_due_timers()
             _take_from_inbox()
+            _drop_completed_timers()
 
             if _ready.count == 0 /\ _inbox? then
                 if _timers.count > 0 then
@@ -970,7 +1011,7 @@ namespace Concurrency is
                         let (_, state) = _timers[earliest]
 
                         _timers.remove_at(earliest)
-                        state.complete()
+                        state.try_complete()
                     fi
                 else
                     _inbox!.wait(milliseconds)
@@ -980,11 +1021,19 @@ namespace Concurrency is
             fi
 
             let turns mut = _ready.count
+            let locals = Ghul.Internal.THREAD_LOCALS.current
+            let outside = locals.scope
 
-            while turns > 0 do
-                _ready.dequeue()()
-                turns = turns - 1
-            od
+            locals.scope = null
+
+            try
+                while turns > 0 do
+                    _ready.dequeue()()
+                    turns = turns - 1
+                od
+            finally
+                locals.scope = outside
+            yrt
         si
 
         /// Runs queued work, and completes delays as they fall due, until
@@ -994,17 +1043,46 @@ namespace Concurrency is
         ///
         /// - state: what to wait for
         run_until(state: TASK_STATE) static is
-            _here._run_until(state)
+            // What is queued has scopes of its own, or none.
+            let locals = Ghul.Internal.THREAD_LOCALS.current
+            let outside = locals.scope
+
+            locals.scope = null
+
+            try
+                _here._run_until(state)
+            finally
+                locals.scope = outside
+            yrt
         si
 
+        // Delays and the inbox are looked at each time the work that was
+        // queued has run, so work that goes on queueing more keeps neither
+        // waiting.
         _run_until(state: TASK_STATE) is
+            let turns mut = 0
+
             while !state.is_completed do
-                if _ready.count > 0 then
+                if turns > 0 /\ _ready.count > 0 then
                     let work = _ready.dequeue()
 
+                    turns = turns - 1
                     work()
-                elif _take_from_inbox() then
-                elif _waits_on_another_thread() then
+                    continue
+                fi
+
+                let due = _complete_due_timers()
+                let arrived = _take_from_inbox()
+
+                turns = _ready.count
+
+                if turns > 0 \/ due \/ arrived then
+                    continue
+                fi
+
+                _drop_completed_timers()
+
+                if _waits_on_another_thread() then
                     _wait_for_another_thread()
                 elif _timers.count > 0 then
                     _complete_earliest_timer()
@@ -1065,7 +1143,7 @@ namespace Concurrency is
                 let (_, state) = _timers[earliest]
 
                 _timers.remove_at(earliest)
-                state.complete()
+                state.try_complete()
             fi
         si
 
@@ -1097,8 +1175,48 @@ namespace Concurrency is
                 let (_, state) = _timers[earliest]
 
                 _timers.remove_at(earliest)
-                state.complete()
+                state.try_complete()
             fi
+        si
+
+        // Completes the delays that have fallen due, earliest first,
+        // answering whether there were any.
+        _complete_due_timers() -> bool is
+            if _timers.count == 0 then
+                return false
+            fi
+
+            let now = Time.monotonic_ms()
+            let completed mut = false
+
+            while _timers.count > 0 do
+                let earliest = _earliest_timer()
+                let (due, state) = _timers[earliest]
+
+                if due > now then
+                    return completed
+                fi
+
+                _timers.remove_at(earliest)
+                state.try_complete()
+                completed = true
+            od
+
+            return completed
+        si
+
+        // Forgets the delays that another thread has completed, so nothing
+        // waits for them.
+        _drop_completed_timers() is
+            let i mut = _timers.count
+
+            while i > 0 do
+                i = i - 1
+
+                if _timers[i].state.is_completed then
+                    _timers.remove_at(i)
+                fi
+            od
         si
 
         _earliest_timer() -> int is
@@ -1128,7 +1246,7 @@ namespace Concurrency is
                 remaining = due - Time.monotonic_ms()
             od
 
-            state.complete()
+            state.try_complete()
         si
 
         // Blocks the thread for the given milliseconds, as the host does it.

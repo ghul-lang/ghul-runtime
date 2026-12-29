@@ -41,14 +41,23 @@ namespace Net.Tcp is
     /// - endpoint: where to connect
     @IF.dotnet()
     connect(endpoint: Endpoint) -> Future[Result[Connection, Error]] is
+        if Concurrency.CANCEL_SCOPE.is_over then
+            await Concurrency.pause()
+        fi
+
         let socket = NET_HOST.socket_for(endpoint.address)
-        let wait = Ghul.Internal.WAIT.start(_ is si)
+        let wait = Ghul.Internal.WAIT.on_operation()
 
         try
             await socket.connect_async(NET_HOST.to_dotnet(endpoint), wait.token)
         catch e: System.Net.Sockets.SocketException
             socket.dispose()
             return Result.ERROR[Connection, Error](NET_HOST.failure(e, endpoint))
+        catch e: System.OperationCanceledException
+            socket.dispose()
+            throw wait.thrown(e)
+        finally
+            wait.finished()
         yrt
 
         return Result.OK[Connection, Error](Connection.from(socket))
@@ -59,6 +68,10 @@ namespace Net.Tcp is
     /// - endpoint: where to connect
     @IF.llvm()
     connect(endpoint: Endpoint) -> Future[Result[Connection, Error]] is
+        if Concurrency.CANCEL_SCOPE.is_over then
+            await Concurrency.pause()
+        fi
+
         let opened = Ghul.Internal.SOCKET.open(endpoint.address)
 
         if let failed: Result.ERROR[Ghul.Internal.SOCKET, int] = opened then
@@ -67,10 +80,15 @@ namespace Net.Tcp is
 
         let socket = opened!
 
-        if let failed: Result.ERROR[int, int] = await socket.connect(endpoint) then
+        try
+            if let failed: Result.ERROR[int, int] = await socket.connect(endpoint) then
+                socket.close()
+                return Result.ERROR[Connection, Error](Ghul.Internal.POSIX_NET.failure(failed.error, endpoint))
+            fi
+        catch e: Concurrency.CancelledException
             socket.close()
-            return Result.ERROR[Connection, Error](Ghul.Internal.POSIX_NET.failure(failed.error, endpoint))
-        fi
+            throw e
+        yrt
 
         return Result.OK[Connection, Error](Connection(socket))
     si
@@ -80,6 +98,10 @@ namespace Net.Tcp is
     /// - endpoint: where to connect
     @IF.wasm()
     connect(endpoint: Endpoint) -> Future[Result[Connection, Error]] is
+        if Concurrency.CANCEL_SCOPE.is_over then
+            await Concurrency.pause()
+        fi
+
         let connected = await Ghul.Internal.HOST_SOCKET.connect(endpoint)
 
         if let failed: Result.ERROR[Ghul.Internal.HOST_SOCKET, Error] = connected then
@@ -227,7 +249,11 @@ namespace Net.Tcp is
         /// The next connection a peer makes.
         @IF.dotnet()
         accept() -> Future[Result[Connection, Error]] is
-            let wait = Ghul.Internal.WAIT.start(_ is si)
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
+            let wait = Ghul.Internal.WAIT.on_operation()
 
             try
                 let socket = await _socket.accept_async(wait.token)
@@ -236,12 +262,20 @@ namespace Net.Tcp is
                 return Result.ERROR[Connection, Error](NET_HOST.failure(e, endpoint))
             catch e: Ghul.ObjectDisposedException
                 return Result.ERROR[Connection, Error](Error.CLOSED)
+            catch e: System.OperationCanceledException
+                throw wait.thrown(e)
+            finally
+                wait.finished()
             yrt
         si
 
         /// The next connection a peer makes.
         @IF.llvm()
         accept() -> Future[Result[Connection, Error]] is
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
             let accepted = await _socket.accept()
 
             if let failed: Result.ERROR[Ghul.Internal.SOCKET, int] = accepted then
@@ -254,6 +288,10 @@ namespace Net.Tcp is
         /// The next connection a peer makes.
         @IF.wasm()
         accept() -> Future[Result[Connection, Error]] is
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
             let accepted = await _socket.accept()
 
             if let failed: Result.ERROR[Ghul.Internal.HOST_SOCKET, Error] = accepted then
@@ -292,6 +330,9 @@ namespace Net.Tcp is
     /// starting a second of either while the first is waiting throws
     /// `Ghul.InvalidOperationException`. After `close`, every operation
     /// answers `Error.CLOSED`, as does one that was waiting when it closed.
+    /// A receive that a scope cancels doesn't lose anything: the next one
+    /// gets what arrives. A send that is cancelled can have sent part of
+    /// its bytes, so the connection is then only good for closing.
     class Connection: Ghul.Disposable, IO.Receiver, IO.Sender is
         /// This end of the connection.
         local: Endpoint public
@@ -369,6 +410,10 @@ namespace Net.Tcp is
         /// answering how many arrived: 0 once the peer has finished
         /// sending.
         receive() -> Future[Result[int, Error]] is
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
             if _closed then
                 return Result.ERROR[int, Error](Error.CLOSED)
             fi
@@ -392,7 +437,7 @@ namespace Net.Tcp is
 
         @IF.dotnet()
         _receive() -> Future[Result[int, Error]] is
-            let wait = Ghul.Internal.WAIT.start(_ is si)
+            let wait = Ghul.Internal.WAIT.on_operation()
 
             try
                 let got = await _socket.receive_async(System.Memory[ubyte](_buffer, 0, _buffer.count), System.Net.Sockets.SocketFlags.NONE, wait.token)
@@ -402,6 +447,10 @@ namespace Net.Tcp is
                 return Result.ERROR[int, Error](NET_HOST.failure(e, remote))
             catch e: Ghul.ObjectDisposedException
                 return Result.ERROR[int, Error](Error.CLOSED)
+            catch e: System.OperationCanceledException
+                throw wait.thrown(e)
+            finally
+                wait.finished()
             yrt
         si
 
@@ -463,6 +512,10 @@ namespace Net.Tcp is
 
         /// Sends everything in `output` to the peer.
         flush() -> Future[Result[unit, Error]] is
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
             if _closed then
                 return Result.ERROR[unit, Error](Error.CLOSED)
             fi
@@ -486,7 +539,7 @@ namespace Net.Tcp is
         _flush() -> Future[Result[unit, Error]] is
             let bytes = output.take(output.count)
             let sent mut = 0
-            let wait = Ghul.Internal.WAIT.start(_ is si)
+            let wait = Ghul.Internal.WAIT.on_operation()
 
             try
                 while sent < bytes.count do
@@ -502,6 +555,10 @@ namespace Net.Tcp is
                 return Result.ERROR[unit, Error](NET_HOST.failure(e, remote))
             catch e: Ghul.ObjectDisposedException
                 return Result.ERROR[unit, Error](Error.CLOSED)
+            catch e: System.OperationCanceledException
+                throw wait.thrown(e)
+            finally
+                wait.finished()
             yrt
 
             return Result.OK[unit, Error](unit())

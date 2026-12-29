@@ -294,7 +294,7 @@ namespace Ghul.Internal is
     class NET_HOST is
         @IF.dotnet()
         resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static is
-            let wait = WAIT.start(_ is si)
+            let wait = WAIT.on_operation()
 
             try
                 let found = await System.Net.Dns.get_host_addresses_async(host, wait.token)
@@ -317,13 +317,17 @@ namespace Ghul.Internal is
                 fi
 
                 return Result.ERROR[ARRAY[Address], Error](Error.OTHER(e.message))
+            catch e: System.OperationCanceledException
+                throw wait.thrown(e)
+            finally
+                wait.finished()
             yrt
         si
 
         // getaddrinfo blocks, so it runs on a thread of its own.
         @IF.llvm()
         resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static =>
-            Concurrency.start(() => Future.from_result[Result[ARRAY[Address], Error]](POSIX_NET.resolve(host)))
+            Concurrency.cancellable(Concurrency.start(() => Future.from_result[Result[ARRAY[Address], Error]](POSIX_NET.resolve(host))))
 
         @IF.wasm()
         resolve(host: string) -> Future[Result[ARRAY[Address], Error]] static => HOST_NET.resolve(host)

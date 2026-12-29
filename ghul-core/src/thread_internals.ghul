@@ -12,6 +12,10 @@ namespace Ghul.Internal is
         // The thread's queue of task work, once it has one.
         scheduler: Concurrency.SCHEDULER? field public
 
+        // The cancellation scope of the code that is running, if it is in
+        // one, for the library above this one.
+        scope: object? field public
+
         // Whether a program thread started this one, rather than it being
         // the program's main thread.
         is_started_thread: bool field public

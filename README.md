@@ -89,6 +89,34 @@ si
 write_line("{answer().result}")   // 42
 ```
 
+### Time limits and cancellation - `timeout`, `Scope`
+
+`timeout(milliseconds, body)` runs an asynchronous `body` and cancels it if it hasn't ended in time. It returns a `Result`: the body's result, or `TimedOut`. If the body returns a `Result` that can hold an `IO.Error`, you get that `Result` itself, with `IO.Error.TIME_LIMIT` if the time ran out:
+
+```ghul
+use default
+use Net
+
+greeting() -> Concurrency.Future[Result[string?, IO.Error]] is
+    let connection = use await Tcp.connect("localhost", 7000)!
+
+    return await connection.receive_line()
+si
+
+write_line("{await Concurrency.timeout(5000, () => greeting())}")
+```
+
+To cancel something for another reason, such as a key that the user pressed, run it in a `Scope` with `scope.run(body)`, and call `scope.cancel()` from anywhere, including another thread. `run` then returns `Cancelled`.
+
+- When a scope is cancelled or its time runs out, the body's current wait throws a `Concurrency.CancelledException`. `finally` clauses and `use` run as for any exception.
+- If the body catches the exception and goes on, its next wait throws again. If it returns a value after that, you get that value.
+- `timeout` and `run` complete only once the body has ended. A body that computes without waiting isn't interrupted. Call `await Concurrency.pause()` in a long computation so that it can be cancelled.
+- You can nest limits and scopes. Cancelling the outer one also cancels the inner ones.
+- Cancelling a `receive` or an `accept` doesn't lose anything that arrives: the next one gets it. A `send` that was cancelled can have sent part of its bytes, so close the connection.
+- `Process.run(command)` kills the program and every program it started.
+- To be able to cancel a wait for any other future, await `cancellable(future)`. The work behind the future goes on.
+- `detach(future)` leaves the future in its scope. `detach(body)` starts `body` outside every scope.
+
 ### Results and optional values - `Result`, `MAYBE`
 
 Both are in `Ghul`, imported with `use Ghul`. `Result[T, E]` is the outcome of an operation that produces a `T` or fails with an `E`: `OK` is its default variant, so `result?` asks whether it succeeded and `if let value: Result.OK = result` reads the value. `MAYBE[T]` is a value that may be absent, which `min`, `max` and other terminals return for an empty sequence.

@@ -1,0 +1,36 @@
+in time: Result.OK[int, TimedOut](value = 7)
+late: Result.ERROR[int, TimedOut](error = timed out after 20 ms)
+no result, in time: Result.OK[unit, TimedOut](value = unit)
+no result, late: Result.ERROR[unit, TimedOut](error = timed out after 20 ms)
+a Result, in time: Result.ERROR[string, Error](error = Error.CLOSED)
+a Result, late: Result.ERROR[string, Error](error = Error.TIME_LIMIT(milliseconds = 20))
+no time: Result.ERROR[int, TimedOut](error = timed out after 0 ms)
+unwinding: Result.ERROR[int, TimedOut](error = timed out after 20 ms), [finally ran]
+failure: its own failure
+inner limit first: Result.OK[string, TimedOut](value = inner Result.ERROR[int, TimedOut](error = timed out after 20 ms), and the outer body went on)
+outer limit first: Result.ERROR[string, TimedOut](error = timed out after 20 ms), []
+both at once: Result.ERROR[string, TimedOut](error = timed out after 20 ms), []
+catches it and answers: Result.OK[int, TimedOut](value = 5), [caught]
+catches it and waits again: Result.ERROR[int, TimedOut](error = timed out after 20 ms), [caught 0, caught 1, caught 2]
+a loop over pause: Result.ERROR[unit, TimedOut](error = timed out after 20 ms)
+computes past the limit, then waits: Result.ERROR[int, TimedOut](error = timed out after 20 ms)
+cancelled before: false
+two bodies in one scope: Result.OK[int, Cancelled](value = 0), Result.ERROR[unit, Cancelled](error = cancelled), [first cancelled, second cancelled]
+outside the scope: 3, cancelled after: true
+run after it was cancelled: Result.ERROR[int, Cancelled](error = cancelled)
+no wait after it was cancelled: Result.OK[int, Cancelled](value = 9)
+the mutex is free: true
+permit, then cancelled: Result.OK[unit, Cancelled](value = unit), 0 left
+cancelled, then permit: Result.ERROR[unit, Cancelled](error = cancelled), 1 left
+value, then cancelled: Result.OK[int, Cancelled](value = 1)
+cancelled, then value: Result.ERROR[int, Cancelled](error = cancelled), the next receive gets 2
+leaves one running: Result.OK[int, TimedOut](value = 1)
+what it left: [went on]
+leaves one, and the outer limit is over: Result.ERROR[unit, TimedOut](error = timed out after 20 ms), [what it left was cancelled]
+detaches: Result.ERROR[int, TimedOut](error = timed out after 20 ms)
+what it detached: [a future was cancelled, a body went on]
+a completer: Result.ERROR[int, TimedOut](error = timed out after 20 ms)
+completed later: 4
+a plain completer: Result.ERROR[unit, TimedOut](error = timed out after 20 ms)
+cancellable outside a scope: 6
+a sleep beside a loop over pause: ended
