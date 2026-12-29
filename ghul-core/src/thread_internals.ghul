@@ -169,6 +169,10 @@ namespace Ghul.Internal is
         _work: Collections.LIST[() -> void]
         _expected: int
 
+        // 1 while `_work` holds anything. Written with the lock held, and
+        // read without it by `take`.
+        _has_work: int field
+
         init() is
             _mutex = _new_mutex()
             _condition = _new_condition()
@@ -196,6 +200,7 @@ namespace Ghul.Internal is
         deliver(work: () -> void) is
             _lock(_mutex)
             _work.add(work)
+            ATOMICS.store(_has_work ref, 1)
             _expected = _expected - 1
             _signal(_condition)
             _unlock(_mutex)
@@ -221,8 +226,13 @@ namespace Ghul.Internal is
         si
 
         // Moves the work handed over into `ready`, answering whether there
-        // was any. Called by the owning thread.
+        // was any. Called by the owning thread, each time the work that was
+        // queued has run, so finding nothing takes no lock.
         take(ready: Collections.QUEUE[() -> void]) -> bool is
+            if ATOMICS.load(_has_work ref) == 0 then
+                return false
+            fi
+
             let fresh = Collections.LIST[() -> void]()
 
             _lock(_mutex)
@@ -237,6 +247,7 @@ namespace Ghul.Internal is
             fi
 
             _work = fresh
+            ATOMICS.store(_has_work ref, 0)
             _unlock(_mutex)
 
             for work in taken do

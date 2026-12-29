@@ -92,7 +92,7 @@ namespace Ghul.Internal is
         _reasons: LIST[Ghul.Exception]?
 
         @IF.dotnet()
-        token: System.Threading.CancellationToken => if let source = _source then source.token else System.Threading.CancellationToken.none fi
+        token: System.Threading.CancellationToken pure => if let source = _source then source.token else System.Threading.CancellationToken.none fi
 
         // What the wait throws where its operation threw `e`, because it was
         // cancelled.

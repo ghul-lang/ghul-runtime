@@ -218,7 +218,9 @@ namespace Concurrency is
     /// future.
     ///
     /// - future: what to wait for
-    cancellable[T](future: Future[T]) -> Future[T] is
+    cancellable[T](future: Future[T]) -> Future[T] pure is
+        // Pure, because it writes only to the wait and its scope, and runs
+        // nothing of the caller's.
         if future.is_completed \/ !CANCEL_SCOPE.current? then
             return future
         fi
@@ -236,7 +238,7 @@ namespace Concurrency is
     /// cancel, as `cancellable` answers for a future with a result.
     ///
     /// - future: what to wait for
-    cancellable(future: Future) -> Future is
+    cancellable(future: Future) -> Future pure is
         if future.is_completed \/ !CANCEL_SCOPE.current? then
             return future
         fi
@@ -339,8 +341,9 @@ namespace Concurrency is
             yrt
         si
 
-        // The scope that a wait started now is cancelled by, if it is.
-        cancelled_by: CANCEL_SCOPE? static is
+        // The scope that a wait started now is cancelled by, if it is. Pure,
+        // because it writes only to the scopes' own records.
+        cancelled_by: CANCEL_SCOPE? static pure is
             if let scope = current then
                 lock()
                 let cancelled = scope._cancelled()
