@@ -1,0 +1,7 @@
+{
+    "name": "narrowing-across-pause",
+    "targets": ["wasm", "llvm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

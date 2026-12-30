@@ -1,0 +1,1 @@
+narrowing-across-pause.ghul(16,22,16,28): error value-may-be-absent: receiver may not hold a value here [the narrowing of h.name ended here, because other code can change it before this function continues: narrowing-across-pause.ghul(15,9)] [test.ghulproj]
