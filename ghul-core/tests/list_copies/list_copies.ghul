@@ -56,6 +56,14 @@ for n in [0, 1, 15, 16, 17, 1000] do
     fi
 od
 
+// Inserted into itself, and moved within itself.
+let own = LIST[int](0..20)
+
+own.insert_range(5, own)
+write_line(own |> join(" "))
+own.remove_range(2, 18)
+write_line(own |> join(" "))
+
 let names = LIST[string](), pairs = LIST[Pair]()
 
 for i in 0..40 do

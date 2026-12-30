@@ -1,6 +1,6 @@
 {
     "name": "list-copies",
-    "targets": ["wasm"],
+    "targets": ["wasm", "llvm"],
     "sources": ["*.ghul"],
     "diagnostics": { "suppress": ["assembly-attribute-unmatched"] },
     "dependencies": {
