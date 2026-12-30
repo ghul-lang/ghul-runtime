@@ -613,4 +613,126 @@ namespace Concurrency is
             _timer.dispose()
         si
     si
+
+    // Operations that go on when the wait for one is cancelled, because
+    // what they answer would be lost: bytes that arrive, or a connection
+    // that a peer makes. Each answer goes to the wait that has waited
+    // longest, whichever wait started its operation, or to the next one if
+    // nothing waits.
+    class KEPT_OPERATIONS[T] is
+        _guard: _GUARD
+        _waiting: Collections.QUEUE[WAIT[T]]
+        _answers: Collections.QUEUE[T]
+        _running: int
+
+        init() is
+            _guard = _GUARD()
+            _waiting = Collections.QUEUE[WAIT[T]]()
+            _answers = Collections.QUEUE[T]()
+        si
+
+        // The next answer. Starts an operation unless one is running that
+        // no other wait needs.
+        //
+        // - start: starts an operation, outside every scope
+        next(start: () -> Future[T]) -> Future[T] is
+            _guard.enter()
+
+            if _answers.count > 0 then
+                let answer = _answers.dequeue()
+                _guard.exit()
+
+                return Future.from_result[T](answer)
+            fi
+
+            let wait = WAIT[T].start(() is si)
+
+            _drop_abandoned()
+            _waiting.enqueue(wait)
+
+            let is_short = _running < _waiting.count
+
+            if is_short then
+                _running = _running + 1
+            fi
+
+            _guard.exit()
+
+            wait.register()
+
+            if is_short then
+                let _ = CANCEL_SCOPE.run_in(null, () => _run(start))
+            fi
+
+            return wait.future
+        si
+
+        // Completes every wait with `answer`, whatever the operations do.
+        finish(answer: T) is
+            while let wait = _next_waiting() do
+                wait.complete(answer)
+            od
+        si
+
+        _run(start: () -> Future[T]) -> Future is
+            try
+                _hand_over(await start())
+            catch e: Ghul.Exception
+                _guard.enter()
+                _running = _running - 1
+                _guard.exit()
+
+                while let wait = _next_waiting() do
+                    if wait.fail(e) then
+                        return
+                    fi
+                od
+            yrt
+        si
+
+        _hand_over(answer: T) is
+            _guard.enter()
+
+            // The operation has ended, so a wait that starts from now on
+            // needs one of its own.
+            _running = _running - 1
+
+            while _waiting.count > 0 do
+                let wait = _waiting.dequeue()
+                _guard.exit()
+
+                if wait.complete(answer) then
+                    return
+                fi
+
+                _guard.enter()
+            od
+
+            _answers.enqueue(answer)
+            _guard.exit()
+        si
+
+        _next_waiting() -> WAIT[T]? is
+            _guard.enter()
+            let wait = if _waiting.count > 0 then _waiting.dequeue() else null fi
+            _guard.exit()
+
+            return wait
+        si
+
+        // Called with the guard held.
+        _drop_abandoned() is
+            let turns mut = _waiting.count
+
+            while turns > 0 do
+                let wait = _waiting.dequeue()
+
+                if !wait.future.is_completed then
+                    _waiting.enqueue(wait)
+                fi
+
+                turns = turns - 1
+            od
+        si
+    si
 si

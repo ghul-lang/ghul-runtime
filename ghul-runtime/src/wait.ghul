@@ -213,44 +213,4 @@ namespace Ghul.Internal is
         @IF.source_core()
         _new_completer() -> Completer[T] static => Completer[T]()
     si
-
-    // An operation that goes on when the wait for it is cancelled, because
-    // what it answers would be lost: bytes that arrive, or a connection
-    // that a peer makes. The next wait gets that answer. One wait at a
-    // time.
-    class KEPT_OPERATION[T] is
-        _running: Future[T]?
-        _waiting: WAIT[T]?
-
-        init() is si
-
-        // The answer of the operation that is running, or of the one that
-        // `start` starts.
-        //
-        // - start: starts the operation, outside every scope
-        next(start: () -> Future[T]) -> Future[T] is
-            let running = _running ?? Concurrency.CANCEL_SCOPE.run_in(null, start)
-
-            _running = running
-
-            let wait = WAIT[T].start(() is si)
-
-            _waiting = wait
-            wait.register()
-
-            let _ = wait.follow(running)
-            let answer = await wait.future
-
-            _waiting = null
-            _running = null
-
-            return answer
-        si
-
-        // Completes the wait with `answer`, if there is one, whatever the
-        // operation does.
-        finish(answer: T) is
-            _waiting?.complete(answer)
-        si
-    si
 si

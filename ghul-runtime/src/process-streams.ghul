@@ -601,14 +601,14 @@ namespace Ghul.Internal is
         _buffer: ARRAY[ubyte]
         _receiving: bool
         _closed: bool
-        _reading: KEPT_OPERATION[Result[int, Error]]
+        _reading: Concurrency.KEPT_OPERATIONS[Result[int, Error]]
 
         input: IO.Bytes public
 
         init(stream: IO.Stream) is
             _stream = stream
             _buffer = LIST[ubyte](Ghul.Pipes.repeat(0ub, 65536)).to_array()
-            _reading = KEPT_OPERATION[Result[int, Error]]()
+            _reading = Concurrency.KEPT_OPERATIONS[Result[int, Error]]()
             input = IO.Bytes()
         si
 

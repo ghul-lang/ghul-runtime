@@ -97,6 +97,32 @@ describe(result: Result[Tcp.Connection, IO.Error]) -> string =>
     else "a connection"
     esac
 
+// Three accepts wait at once, and the first is cancelled. Each of the
+// others gets a connection of its own.
+accepting_together() -> Future is
+    let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
+
+    let limited = timeout(20, () => listener.accept())
+    let second = listener.accept()
+    let third = listener.accept()
+
+    write_line("the first of three accepts: {await limited |> describe()}")
+
+    let clients = [use await Tcp.connect(listener.endpoint)!, use await Tcp.connect(listener.endpoint)!, use await Tcp.connect(listener.endpoint)!]
+    let servers = [use await second!, use await third!, use await listener.accept()!]
+    let lines = LIST[string]()
+
+    for i in 0..3 do
+        await clients[i].send_line("{i}")!
+    od
+
+    for server in servers do
+        lines.add((await server.receive_line()!)!)
+    od
+
+    write_line("the others, and one more: {lines |> sort() |> join(", ")}")
+si
+
 accepting_races() -> Future is
     let listener = use await Tcp.listen(Endpoint(Address.LOOPBACK, 0))!
     let served mut = 0
@@ -180,6 +206,7 @@ si
 receiving().wait()
 busy().wait()
 accepting().wait()
+accepting_together().wait()
 accepting_races().wait()
 receiving_races().wait()
 closing().wait()

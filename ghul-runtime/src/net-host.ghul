@@ -24,13 +24,13 @@ namespace Ghul.Internal is
         // The peer's end; for a listener, the same as `local`.
         remote: Endpoint public
 
-        _accepting: KEPT_OPERATION[(status: int, answer: string)]
-        _arriving: KEPT_OPERATION[(status: int, answer: string)]
+        _accepting: Concurrency.KEPT_OPERATIONS[(status: int, answer: string)]
+        _arriving: Concurrency.KEPT_OPERATIONS[(status: int, answer: string)]
 
         init(handle: int, local: Endpoint, remote: Endpoint) is
             _handle = handle
-            _accepting = KEPT_OPERATION[(status: int, answer: string)]()
-            _arriving = KEPT_OPERATION[(status: int, answer: string)]()
+            _accepting = Concurrency.KEPT_OPERATIONS[(status: int, answer: string)]()
+            _arriving = Concurrency.KEPT_OPERATIONS[(status: int, answer: string)]()
             self.local = local
             self.remote = remote
         si

@@ -6,6 +6,8 @@ the whole line: first second
 a peer that never stops: Result.ERROR[unit, Error](error = Error.TIME_LIMIT(milliseconds = 40))
 nobody connects: Error.TIME_LIMIT(milliseconds = 20)
 the next accept: hello
+the first of three accepts: Error.TIME_LIMIT(milliseconds = 20)
+the others, and one more: 0, 1, 2
 connections made as the accept is cancelled: 40 of 40 served
 lines sent as the receive is cancelled: 100 of 100 in order
 closed after a cancelled receive: Error.CLOSED
