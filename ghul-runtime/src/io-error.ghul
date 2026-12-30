@@ -22,6 +22,10 @@ namespace IO is
         /// The system gave up waiting for the endpoint to answer.
         TIMED_OUT(endpoint: Net.Endpoint)
 
+        /// The operation ran in a `Concurrency.timeout`, and hadn't ended
+        /// after `milliseconds`.
+        TIME_LIMIT(milliseconds: int)
+
         /// Something else is already listening at the endpoint.
         ADDRESS_IN_USE(endpoint: Net.Endpoint)
 

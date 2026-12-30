@@ -8,14 +8,24 @@ namespace Ghul.Internal is
         // Waits for host operation `id`, answering its status and bytes.
         // Abandoning the wait cancels the operation. An id of -1, which a
         // host with no helper answers, completes at once with status -1.
-        wait(id: int) -> Future[(status: int, answer: string)] static is
+        wait(id: int) -> Future[(status: int, answer: string)] static => wait(id, _ is si)
+
+        // Does the same. The operation can finish before the host cancels
+        // it, and `on_late` is then passed what it answered.
+        wait(id: int, on_late: (string) -> void) -> Future[(status: int, answer: string)] static is
             if id < 0 then
                 return Future.from_result[(status: int, answer: string)]((-1, ""))
             fi
 
             let wait = WAIT[(status: int, answer: string)].start(() is HOST_INBOX.cancel(id) si)
 
-            HOST_INBOX.expect(id, (status: int, answer: string) is wait.complete((status, answer)) si)
+            HOST_INBOX.expect(id, (status: int, answer: string) is
+                if !wait.complete((status, answer)) /\ status == HOST_INBOX.DONE then
+                    on_late(answer)
+                fi
+            si)
+
+            wait.register()
 
             return wait.future
         si

@@ -1,0 +1,17 @@
+a sleep: Result.ERROR[unit, Cancelled](error = cancelled)
+a channel: Result.ERROR[int, Cancelled](error = cancelled)
+an accept: cancelled
+a body on another thread: Result.ERROR[unit, TimedOut](error = timed out after 20 ms)
+in time: Result.OK[unit, TimedOut](value = unit)
+permits: 2000 of 2000
+values: they add up to 1999000
+a program: Result.ERROR[Output, Error](error = Error.TIME_LIMIT(milliseconds = 50)), at once true
+waiting for a program: Result.ERROR[int, TimedOut](error = timed out after 20 ms), it still runs true
+wait with a time: null
+then it ends with 137
+its output: Error.TIME_LIMIT(milliseconds = 20)
+the next line: late
+its input: Result.ERROR[unit, Error](error = Error.TIME_LIMIT(milliseconds = 50))
+run by name: Result.ERROR[Output, Error](error = Error.TIME_LIMIT(milliseconds = 20))
+a FIFO with no writer: Error.TIME_LIMIT(milliseconds = 50)
+a name: true

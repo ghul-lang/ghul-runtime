@@ -1,0 +1,738 @@
+namespace Concurrency is
+    use Concurrency.Future
+    use Ghul.Result
+    use Ghul.Internal.WAIT
+
+    /// What a wait throws when the scope it is in is cancelled. It unwinds
+    /// through the functions that are waiting, running their `finally`
+    /// clauses, to the `timeout` or `Scope.run` that was cancelled, which
+    /// answers a `Result`. Code that catches it and goes on gets it again
+    /// at its next wait.
+    class CancelledException: Ghul.Exception is
+        _scope: CANCEL_SCOPE
+
+        init(scope: CANCEL_SCOPE) is
+            super.init("the scope that this code runs in was cancelled")
+            _scope = scope
+        si
+
+        // The scope that was cancelled, which can be outside others.
+        scope: CANCEL_SCOPE => _scope
+    si
+
+    /// The failure of a `timeout` whose time ran out.
+    ///
+    /// - milliseconds: the time limit
+    struct TimedOut(milliseconds: int public): Ghul.Error is
+        /// Says that the time ran out.
+        to_string() -> string => "timed out after {milliseconds} ms"
+    si
+
+    /// The failure of a `Scope.run` whose scope was cancelled.
+    struct Cancelled: Ghul.Error is
+        init() is si
+
+        /// Says that it was cancelled.
+        to_string() -> string => "cancelled"
+    si
+
+    /// Code that can be cancelled together, from outside it. Cancelling the
+    /// scope makes each wait inside it throw a `CancelledException`, and
+    /// each later one. It also cancels the scopes and time limits inside
+    /// it. Code that computes without waiting isn't interrupted.
+    class Scope is
+        _runs: Collections.LIST[CANCEL_SCOPE]
+        _is_cancelled: bool
+
+        /// A scope that nothing runs in yet.
+        init() is
+            _runs = Collections.LIST[CANCEL_SCOPE]()
+        si
+
+        /// Whether `cancel` was called.
+        is_cancelled: bool is
+            CANCEL_SCOPE.lock()
+            let result = _is_cancelled
+            CANCEL_SCOPE.unlock()
+
+            return result
+        si
+
+        /// Cancels everything that runs in the scope, and everything that is
+        /// started in it later. Any thread can call this. It doesn't wait
+        /// for what it cancels to end; `run` does.
+        cancel() is
+            CANCEL_SCOPE.lock()
+            _is_cancelled = true
+            let running = Collections.LIST[CANCEL_SCOPE](_runs)
+            CANCEL_SCOPE.unlock()
+
+            for run in running do
+                run.cancel()
+            od
+        si
+
+        /// Runs `body` in the scope. Answers its result, or `Cancelled` if
+        /// the scope was cancelled and that ended the body. Completes only
+        /// once the body has ended.
+        ///
+        /// - body: what to run
+        run[T](body: () -> Future[T]) -> Future[Result[T, Cancelled]] is
+            let run = _begin()
+
+            try
+                return Result.OK[T, Cancelled](await run.within(body))
+            catch e: CancelledException
+                if e.scope != run then
+                    throw e
+                fi
+
+                return Result.ERROR[T, Cancelled](Cancelled())
+            finally
+                _end(run)
+            yrt
+        si
+
+        /// Runs `body` in the scope. Answers `Cancelled` if the scope was
+        /// cancelled and that ended the body. Completes only once the body
+        /// has ended.
+        ///
+        /// - body: what to run
+        run(body: () -> Future) -> Future[Result[unit, Cancelled]] is
+            let run = _begin()
+
+            try
+                await run.within(body)
+
+                return Result.OK[unit, Cancelled](unit())
+            catch e: CancelledException
+                if e.scope != run then
+                    throw e
+                fi
+
+                return Result.ERROR[unit, Cancelled](Cancelled())
+            finally
+                _end(run)
+            yrt
+        si
+
+        _begin() -> CANCEL_SCOPE is
+            let run = CANCEL_SCOPE()
+
+            CANCEL_SCOPE.lock()
+            _runs.add(run)
+            let cancelled = _is_cancelled
+            CANCEL_SCOPE.unlock()
+
+            if cancelled then
+                run.cancel()
+            fi
+
+            return run
+        si
+
+        _end(run: CANCEL_SCOPE) is
+            run.end()
+
+            CANCEL_SCOPE.lock()
+            _runs.remove(run)
+            CANCEL_SCOPE.unlock()
+        si
+    si
+
+    /// Runs `body`, and cancels it if it hasn't ended after `milliseconds`:
+    /// what it waits for then throws a `CancelledException`. Answers the
+    /// body's result, or `TimedOut` if that ended the body. Completes only
+    /// once the body has ended, so code that computes without waiting can
+    /// make it late.
+    ///
+    /// - milliseconds: the time limit
+    /// - body: what to run
+    timeout[T](milliseconds: int, body: () -> Future[T]) -> Future[Result[T, TimedOut]] is
+        let limit = TIME_LIMIT(milliseconds)
+
+        try
+            return Result.OK[T, TimedOut](await limit.scope.within(body))
+        catch e: CancelledException
+            if e.scope != limit.scope then
+                throw e
+            fi
+
+            return Result.ERROR[T, TimedOut](TimedOut(milliseconds))
+        finally
+            limit.end()
+        yrt
+    si
+
+    /// Runs `body`, and cancels it if it hasn't ended after `milliseconds`,
+    /// as `timeout` does for a body with a result. Answers `TimedOut` if
+    /// that ended the body.
+    ///
+    /// - milliseconds: the time limit
+    /// - body: what to run
+    timeout(milliseconds: int, body: () -> Future) -> Future[Result[unit, TimedOut]] is
+        let limit = TIME_LIMIT(milliseconds)
+
+        try
+            await limit.scope.within(body)
+
+            return Result.OK[unit, TimedOut](unit())
+        catch e: CancelledException
+            if e.scope != limit.scope then
+                throw e
+            fi
+
+            return Result.ERROR[unit, TimedOut](TimedOut(milliseconds))
+        finally
+            limit.end()
+        yrt
+    si
+
+    /// Runs `body`, which answers a `Result` that can hold an `IO.Error`,
+    /// and cancels it if it hasn't ended after `milliseconds`. Answers the
+    /// body's own result, or `IO.Error.TIME_LIMIT` if that ended the body.
+    ///
+    /// - milliseconds: the time limit
+    /// - body: what to run
+    timeout[T](milliseconds: int, body: () -> Future[Result[T, IO.Error]]) -> Future[Result[T, IO.Error]] is
+        let limit = TIME_LIMIT(milliseconds)
+
+        try
+            return await limit.scope.within(body)
+        catch e: CancelledException
+            if e.scope != limit.scope then
+                throw e
+            fi
+
+            return Result.ERROR[T, IO.Error](IO.Error.TIME_LIMIT(milliseconds))
+        finally
+            limit.end()
+        yrt
+    si
+
+    /// A future with the result of `future` that a scope can cancel, for a
+    /// future that nothing cancels by itself, such as a `Completer`'s or
+    /// `Future.run`'s. Cancelling only ends the wait: what `future` stands
+    /// for goes on, and its result is dropped. Awaiting a `Thread` isn't
+    /// cancelled either: await it in a function, and pass that function's
+    /// future.
+    ///
+    /// - future: what to wait for
+    cancellable[T](future: Future[T]) -> Future[T] pure is
+        // Pure, because it writes only to the wait and its scope, and runs
+        // nothing of the caller's.
+        if future.is_completed \/ !CANCEL_SCOPE.current? then
+            return future
+        fi
+
+        let wait = WAIT[T].start(() is si)
+
+        wait.register()
+
+        let _ = wait.follow(future)
+
+        return wait.future
+    si
+
+    /// A future that completes when `future` does and that a scope can
+    /// cancel, as `cancellable` answers for a future with a result.
+    ///
+    /// - future: what to wait for
+    cancellable(future: Future) -> Future pure is
+        if future.is_completed \/ !CANCEL_SCOPE.current? then
+            return future
+        fi
+
+        let wait = WAIT[bool].start(() is si)
+
+        wait.register()
+
+        let _ = _pass_on(future, wait)
+
+        return wait.future
+    si
+
+    _pass_on(future: Future, wait: WAIT[bool]) -> Future is
+        try
+            await future
+            wait.complete(true)
+        catch e: Ghul.Exception
+            wait.fail(e)
+        yrt
+    si
+
+    // One run of a body that can be cancelled. Its waits are linked to it
+    // while they wait, and so are the runs inside it. One lock guards every
+    // scope: it is only taken by code that uses scopes, and never held
+    // while anything is abandoned.
+    class CANCEL_SCOPE is
+        _guard: _GUARD static
+
+        _parent: CANCEL_SCOPE?
+        _entries: SCOPE_ENTRY
+        _own_entry: SCOPE_ENTRY?
+        _is_cancelled: bool
+        _has_ended: bool
+
+        // When the scope's time is up, by the monotonic clock, if it has a
+        // limit. A wait compares it with the clock, since the timer can't
+        // interrupt code that computes.
+        due: long? public
+
+        init() static is
+            _guard = _GUARD()
+            _start_current()
+        si
+
+        @IF.dotnet()
+        _start_current() static is
+            _current = System.Threading.AsyncLocal[CANCEL_SCOPE?]()
+        si
+
+        @IF.source_core()
+        _start_current() static is si
+
+        // A scope inside the current one.
+        init() is
+            _entries = SCOPE_ENTRY(null, null)
+            _parent = current
+
+            lock()
+
+            if let outer = _parent?._nearest_open() then
+                _own_entry = outer._entries.add(SCOPE_ENTRY(null, self))
+            fi
+
+            unlock()
+        si
+
+        lock() static is _guard.enter() si
+        unlock() static is _guard.exit() si
+
+        // The scope of the code that is running, or null. An await keeps it
+        // while it is suspended: on .NET the execution context does that,
+        // and on the source targets the task builder.
+        @IF.source_core()
+        current: CANCEL_SCOPE? static => cast CANCEL_SCOPE?(Ghul.Internal.THREAD_LOCALS.current.scope), = value is
+            Ghul.Internal.THREAD_LOCALS.current.scope = value
+        si
+
+        @IF.dotnet()
+        _current: System.Threading.AsyncLocal[CANCEL_SCOPE?] static
+
+        @IF.dotnet()
+        current: CANCEL_SCOPE? static => _current.value, = value is
+            _current.value = value
+        si
+
+        // Calls `body` with this as the current scope.
+        within[T](body: () -> T) -> T => run_in(self, body)
+
+        // Calls `body` with `scope` as the current scope, or with none.
+        run_in[T](scope: CANCEL_SCOPE?, body: () -> T) -> T static is
+            let outside = current
+
+            current = scope
+
+            try
+                return body()
+            finally
+                current = outside
+            yrt
+        si
+
+        // The scope that a wait started now is cancelled by, if it is. Pure,
+        // because it writes only to the scopes' own records.
+        cancelled_by: CANCEL_SCOPE? static pure is
+            if let scope = current then
+                lock()
+                let cancelled = scope._cancelled()
+                unlock()
+
+                return cancelled
+            fi
+
+            return null
+        si
+
+        // Throws if the current scope is cancelled.
+        check() static is
+            if let by = cancelled_by then
+                throw CancelledException(by)
+            fi
+        si
+
+        // Whether the current scope is cancelled. An operation that can
+        // finish without waiting awaits `pause` if so, which throws: the
+        // work that is queued runs first, so code that tries again and
+        // again doesn't keep others from running.
+        is_over: bool static => cancelled_by?
+
+        // Links `wait` to the scope, so that cancelling it abandons the
+        // wait. If it is cancelled already, abandons it once the work that
+        // is queued now has run, so code that tries again and again doesn't
+        // keep others from running.
+        add(wait: WAIT) is
+            lock()
+
+            let cancelled = _cancelled()
+
+            if !cancelled? then
+                if let scope = _nearest_open() then
+                    wait.entry = scope._entries.add(SCOPE_ENTRY(wait, null))
+                fi
+            fi
+
+            unlock()
+
+            if let by = cancelled then
+                _post(() is wait.abandon(CancelledException(by)) si)
+            fi
+        si
+
+        // Unlinks a wait that has completed.
+        remove(wait: WAIT) static is
+            lock()
+
+            if let entry = wait.entry then
+                wait.entry = null
+                entry.remove()
+            fi
+
+            unlock()
+        si
+
+        // Abandons everything that waits in the scope and in those inside
+        // it. Does nothing once the scope has ended.
+        cancel() is
+            let waits = Collections.LIST[WAIT]()
+
+            lock()
+
+            if !_has_ended then
+                _is_cancelled = true
+                _take(waits)
+            fi
+
+            unlock()
+
+            for wait in waits do
+                wait.abandon(CancelledException(self))
+            od
+        si
+
+        // Says that the body has ended. What still waits, because the body
+        // didn't await it, belongs to the scope outside from now on.
+        end() is
+            lock()
+
+            _has_ended = true
+
+            if let entry = _own_entry then
+                entry.remove()
+                _own_entry = null
+            fi
+
+            let outer = _parent?._nearest_open()
+
+            while let entry = _entries.next_entry do
+                entry.remove()
+
+                if outer? then
+                    outer._entries.add(entry)
+                fi
+            od
+
+            unlock()
+        si
+
+        // The rest are called with the lock held.
+
+        // The outermost cancelled scope around this one, or this one.
+        _cancelled() -> CANCEL_SCOPE? is
+            let result: CANCEL_SCOPE? mut = null
+            let scope: CANCEL_SCOPE? mut = self
+
+            while let here = scope do
+                if let due = here.due /\ !here._has_ended /\ Time.monotonic_ms() >= due then
+                    here._is_cancelled = true
+                fi
+
+                if here._is_cancelled then
+                    result = here
+                fi
+
+                scope = here._parent
+            od
+
+            return result
+        si
+
+        _nearest_open() -> CANCEL_SCOPE? is
+            let scope: CANCEL_SCOPE? mut = self
+
+            while let here = scope do
+                if !here._has_ended then
+                    return here
+                fi
+
+                scope = here._parent
+            od
+
+            return null
+        si
+
+        _take(waits: Collections.LIST[WAIT]) is
+            let entry mut = _entries.next_entry
+
+            while let here = entry do
+                entry = here.next_entry
+
+                if let wait = here.wait then
+                    here.remove()
+                    wait.entry = null
+                    waits.add(wait)
+                elif let inner = here.scope then
+                    inner._take(waits)
+                fi
+            od
+        si
+
+        @IF.source_core()
+        _post(work: () -> void) static is
+            SCHEDULER.post(work)
+        si
+
+        @IF.dotnet()
+        _post(work: () -> void) static is
+            if let context = System.Threading.SynchronizationContext.current then
+                context.post((_: object?) is work() si, null)
+            else
+                System.Threading.ThreadPool.queue_user_work_item((_: object?) is work() si)
+            fi
+        si
+    si
+
+    // A wait or an inner scope in a scope's list, or the start of the list.
+    class SCOPE_ENTRY is
+        wait: WAIT?
+        scope: CANCEL_SCOPE?
+
+        next_entry: SCOPE_ENTRY? public
+        _previous: SCOPE_ENTRY?
+        _last: SCOPE_ENTRY?
+        _list: SCOPE_ENTRY?
+
+        init(wait: WAIT?, scope: CANCEL_SCOPE?) is
+            self.wait = wait
+            self.scope = scope
+        si
+
+        // Adds `entry` to the end of the list that starts here.
+        add(entry: SCOPE_ENTRY) -> SCOPE_ENTRY is
+            let last = _last ?? self
+
+            last.next_entry = entry
+            entry._previous = last
+            entry._list = self
+            _last = entry
+
+            return entry
+        si
+
+        remove() is
+            if let list = _list then
+                let previous = _previous!
+
+                previous.next_entry = next_entry
+
+                if let after = next_entry then
+                    after._previous = previous
+                else
+                    list._last = previous
+                fi
+
+                next_entry = null
+                _previous = null
+                _list = null
+            fi
+        si
+    si
+
+    // A scope that is cancelled when its time is up.
+    class TIME_LIMIT is
+        scope: CANCEL_SCOPE
+
+        @IF.source_core()
+        _timer: Future
+
+        @IF.dotnet()
+        _timer: System.Threading.Timer
+
+        init(milliseconds: int) is
+            if milliseconds < 0 then
+                throw Ghul.ArgumentOutOfRangeException("milliseconds")
+            fi
+
+            scope = CANCEL_SCOPE()
+            scope.due = Time.monotonic_ms() + cast long(milliseconds)
+            _start(milliseconds)
+        si
+
+        @IF.source_core()
+        _start(milliseconds: int) is
+            let limited = scope
+
+            _timer = Future.delay(milliseconds)
+            _timer.state.on_completed(() is limited.cancel() si)
+        si
+
+        @IF.dotnet()
+        _start(milliseconds: int) is
+            let limited = scope
+
+            _timer = System.Threading.Timer((_: object?) is limited.cancel() si, null, milliseconds, -1)
+        si
+
+        // Ends the scope, and takes the limit off the clock.
+        @IF.source_core()
+        end() is
+            scope.end()
+
+            if SCHEDULER.cancel_delay(_timer.state) then
+                // This runs what waits for the timer, which another thread
+                // would otherwise seem to owe. The scope has ended, so that
+                // doesn't cancel anything.
+                _timer.state.try_complete()
+            fi
+        si
+
+        @IF.dotnet()
+        end() is
+            scope.end()
+            _timer.dispose()
+        si
+    si
+
+    // Operations that go on when the wait for one is cancelled, because
+    // what they answer would be lost: bytes that arrive, or a connection
+    // that a peer makes. Each answer goes to the wait that has waited
+    // longest, whichever wait started its operation, or to the next one if
+    // nothing waits.
+    class KEPT_OPERATIONS[T] is
+        _guard: _GUARD
+        _waiting: Collections.QUEUE[WAIT[T]]
+        _answers: Collections.QUEUE[T]
+        _running: int
+
+        init() is
+            _guard = _GUARD()
+            _waiting = Collections.QUEUE[WAIT[T]]()
+            _answers = Collections.QUEUE[T]()
+        si
+
+        // The next answer. Starts an operation unless one is running that
+        // no other wait needs.
+        //
+        // - start: starts an operation, outside every scope
+        next(start: () -> Future[T]) -> Future[T] is
+            _guard.enter()
+
+            if _answers.count > 0 then
+                let answer = _answers.dequeue()
+                _guard.exit()
+
+                return Future.from_result[T](answer)
+            fi
+
+            let wait = WAIT[T].start(() is si)
+
+            _drop_abandoned()
+            _waiting.enqueue(wait)
+
+            let is_short = _running < _waiting.count
+
+            if is_short then
+                _running = _running + 1
+            fi
+
+            _guard.exit()
+
+            wait.register()
+
+            if is_short then
+                let _ = CANCEL_SCOPE.run_in(null, () => _run(start))
+            fi
+
+            return wait.future
+        si
+
+        // Completes every wait with `answer`, whatever the operations do.
+        finish(answer: T) is
+            while let wait = _next_waiting() do
+                wait.complete(answer)
+            od
+        si
+
+        _run(start: () -> Future[T]) -> Future is
+            try
+                _hand_over(await start())
+            catch e: Ghul.Exception
+                _guard.enter()
+                _running = _running - 1
+                _guard.exit()
+
+                while let wait = _next_waiting() do
+                    if wait.fail(e) then
+                        return
+                    fi
+                od
+            yrt
+        si
+
+        _hand_over(answer: T) is
+            _guard.enter()
+
+            // The operation has ended, so a wait that starts from now on
+            // needs one of its own.
+            _running = _running - 1
+
+            while _waiting.count > 0 do
+                let wait = _waiting.dequeue()
+                _guard.exit()
+
+                if wait.complete(answer) then
+                    return
+                fi
+
+                _guard.enter()
+            od
+
+            _answers.enqueue(answer)
+            _guard.exit()
+        si
+
+        _next_waiting() -> WAIT[T]? is
+            _guard.enter()
+            let wait = if _waiting.count > 0 then _waiting.dequeue() else null fi
+            _guard.exit()
+
+            return wait
+        si
+
+        // Called with the guard held.
+        _drop_abandoned() is
+            let turns mut = _waiting.count
+
+            while turns > 0 do
+                let wait = _waiting.dequeue()
+
+                if !wait.future.is_completed then
+                    _waiting.enqueue(wait)
+                fi
+
+                turns = turns - 1
+            od
+        si
+    si
+si

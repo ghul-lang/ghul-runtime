@@ -53,9 +53,23 @@ namespace Concurrency is
     ///
     /// - milliseconds: how long to wait
     @IF.dotnet()
-    sleep(milliseconds: int) -> Future =>
-        // Abandoned, a delay stops through its token.
-        Future.delay(milliseconds, Ghul.Internal.WAIT.start(_ is si).token)
+    sleep(milliseconds: int) -> Future is
+        let wait = Ghul.Internal.WAIT.on_operation()
+        let delay = Future.delay(milliseconds, wait.token)
+
+        return if CANCEL_SCOPE.current? then _sleep(delay, wait) else delay fi
+    si
+
+    @IF.dotnet()
+    _sleep(delay: Future, wait: Ghul.Internal.WAIT) -> Future is
+        try
+            await delay
+        catch e: System.OperationCanceledException
+            throw wait.thrown(e)
+        finally
+            wait.finished()
+        yrt
+    si
 
     /// A future that completes once `milliseconds` have passed.
     ///
@@ -63,32 +77,62 @@ namespace Concurrency is
     @IF.source_core()
     sleep(milliseconds: int) -> Future is
         let delay = Future.delay(milliseconds)
+        let sleeper = SCHEDULER.here
 
-        // Abandoned on the thread that slept, the delay leaves its clock,
-        // so the thread no longer waits for it.
-        Ghul.Internal.WAIT.start((reason: Ghul.Exception) is
-            if SCHEDULER.cancel_delay(delay.state) then
-                delay.state.try_fail(reason)
+        // Abandoned, the delay leaves the clock of the thread that slept, so
+        // the thread no longer waits for it.
+        let wait = Ghul.Internal.WAIT.start((reason: Ghul.Exception) is
+            if delay.state.try_fail(reason) then
+                sleeper.drop_delay(delay.state)
             fi
         si)
+
+        if CANCEL_SCOPE.current? then
+            wait.register()
+            delay.state.on_completed(() is wait.finished() si)
+        fi
 
         return delay
     si
 
     /// A future that completes once the thread's event loop has run the
-    /// other work already queued on it.
+    /// other work already queued on it. In a scope that is cancelled, it
+    /// throws a `CancelledException`, so a long computation can call it to
+    /// give a cancellation a place to happen.
     pause() -> Future is
         await Future.yield()
+        CANCEL_SCOPE.check()
     si
 
     /// Lets `future` go on without anything waiting for it. Where it
     /// fails, the failure is written to standard error rather than lost.
     /// The program ends when its entry finishes, whether or not `future`
-    /// has completed.
+    /// has completed. If it was started in a scope, cancelling that still
+    /// cancels it, and isn't reported.
     ///
     /// - future: what to let go on
     detach(future: Future) is
         let _ = _report_failure(future)
+    si
+
+    /// Starts `body` outside every scope, so that cancelling the caller
+    /// doesn't cancel it, and lets it go on without anything waiting for
+    /// it. Where it fails, the failure is written to standard error rather
+    /// than lost.
+    ///
+    /// - body: what to start
+    detach(body: () -> Future) is
+        let _ = CANCEL_SCOPE.run_in(null, () => _report_failure(body()))
+    si
+
+    /// Starts `body` outside every scope, so that cancelling the caller
+    /// doesn't cancel it, and lets it go on without anything waiting for
+    /// it. Where it fails or answers an error, that is written to standard
+    /// error rather than lost.
+    ///
+    /// - body: what to start
+    detach[T, E](body: () -> Future[Ghul.Result[T, E]]) is
+        let _ = CANCEL_SCOPE.run_in(null, () => _report_error(body()))
     si
 
     /// Lets `future` go on without anything waiting for it. Where it
@@ -103,6 +147,7 @@ namespace Concurrency is
     _report_failure(future: Future) -> Future is
         try
             await future
+        catch _: CancelledException
         catch e: Ghul.Exception
             IO.Std.error.write_line("a detached future failed: {e.message}")
         yrt
@@ -115,6 +160,7 @@ namespace Concurrency is
             if let failed: Ghul.Result.ERROR[T, E] = result then
                 IO.Std.error.write_line("a detached future answered an error: {failed.error}")
             fi
+        catch _: CancelledException
         catch e: Ghul.Exception
             IO.Std.error.write_line("a detached future failed: {e.message}")
         yrt
@@ -122,7 +168,8 @@ namespace Concurrency is
 
     /// Starts `body` on a thread of its own, running on that thread's
     /// event loop, and answers a future for its result. On wasm, which runs
-    /// one thread, `body` starts on the calling thread's loop.
+    /// one thread, `body` starts on the calling thread's loop. The body is
+    /// in the caller's scope.
     ///
     /// - body: what the thread runs
     @IF.not.wasm()
@@ -134,7 +181,7 @@ namespace Concurrency is
     /// Starts `body` on a thread of its own, running on that thread's
     /// event loop, and answers a future that completes once it has. On
     /// wasm, which runs one thread, `body` starts on the calling thread's
-    /// loop.
+    /// loop. The body is in the caller's scope.
     ///
     /// - body: what the thread runs
     @IF.not.wasm()

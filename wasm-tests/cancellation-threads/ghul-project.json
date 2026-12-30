@@ -1,0 +1,7 @@
+{
+    "name": "cancellation-threads",
+    "targets": ["llvm"],
+    "dependencies": {
+        "ghul-runtime": { "path": "../.." }
+    }
+}

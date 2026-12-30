@@ -221,6 +221,10 @@ namespace Ghul.Internal is
         si
 
         receive() -> Future[Result[int, Error]] is
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
             if _end.closed then
                 return Result.ERROR[int, Error](Error.CLOSED)
             fi
@@ -275,6 +279,10 @@ namespace Ghul.Internal is
         si
 
         flush() -> Future[Result[unit, Error]] is
+            if Concurrency.CANCEL_SCOPE.is_over then
+                await Concurrency.pause()
+            fi
+
             if _end.closed then
                 return Result.ERROR[unit, Error](Error.CLOSED)
             fi
@@ -377,7 +385,9 @@ namespace Ghul.Internal is
         _pidfd: DESCRIPTOR
 
         init(pid: int, pidfd: DESCRIPTOR, input: IO.Sender, output: IO.Receiver, error: IO.Receiver) is
-            super.init(pid, input, output, error, _exit_status(pid, pidfd))
+            // Whoever starts the program can be cancelled, and it still has to
+            // be reaped.
+            super.init(pid, input, output, error, Concurrency.CANCEL_SCOPE.run_in(null, () => _exit_status(pid, pidfd)))
 
             _pid = pid
             _pidfd = pidfd

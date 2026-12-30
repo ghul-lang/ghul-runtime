@@ -1,0 +1,1 @@
+src/main.ghul: 16,22..16,28: error: receiver may not hold a value here [the narrowing of h.name ended here, because other code can change it before this function continues: src/main.ghul: 15,9..15,34]

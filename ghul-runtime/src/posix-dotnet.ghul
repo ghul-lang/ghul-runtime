@@ -87,7 +87,8 @@ namespace Ghul.Internal is
             try
                 // Opening a FIFO waits for its other end, so it waits on a
                 // thread of its own.
-                let handle = await Concurrency.start(() => IO.File.open_handle(path, IO.FileMode.OPEN, file_access, IO.FileShare.READ_WRITE, IO.FileOptions.NONE, 0L))
+                let opening = _open_on_a_thread(path, file_access)
+                let handle = await _opened(opening)
 
                 return _descriptor(int(handle.dangerous_get_handle()), true, handle, access != Access.WRITE, access != Access.READ)
             catch e: IO.FileNotFoundException
@@ -98,6 +99,29 @@ namespace Ghul.Internal is
                 return Result.ERROR[Descriptor, Error](Error.PERMISSION_DENIED(path))
             catch e: IO.IOException
                 return Result.ERROR[Descriptor, Error](Error.OTHER(e.message))
+            yrt
+        si
+
+        _open_on_a_thread(path: string, file_access: IO.FileAccess) -> Future[Microsoft.Win32.SafeHandles.SafeFileHandle] static is
+            return await Concurrency.start(() => IO.File.open_handle(path, IO.FileMode.OPEN, file_access, IO.FileShare.READ_WRITE, IO.FileOptions.NONE, 0L))
+        si
+
+        // What `opening` answers. If the wait for it is cancelled, the file
+        // is closed once it is open.
+        _opened(opening: Future[Microsoft.Win32.SafeHandles.SafeFileHandle]) -> Future[Microsoft.Win32.SafeHandles.SafeFileHandle] static is
+            try
+                return await Concurrency.cancellable(opening)
+            catch e: Concurrency.CancelledException
+                let _ = _close_once_open(opening)
+                throw e
+            yrt
+        si
+
+        _close_once_open(opening: Future[Microsoft.Win32.SafeHandles.SafeFileHandle]) -> Future static is
+            try
+                (await opening).dispose()
+            catch _: Ghul.Exception
+                // It never opened, so there is nothing to close.
             yrt
         si
 

@@ -175,6 +175,11 @@ namespace Concurrency is
         @IF.llvm()
         _handle: object
 
+        // The cancellation scope of the code that started the thread, which
+        // its body is in too. On .NET the execution context carries it.
+        @IF.llvm()
+        _scope: object?
+
         @IF.llvm()
         _finished: int field
 
@@ -222,6 +227,7 @@ namespace Concurrency is
         // waiting on it knows another thread can still deliver.
         @IF.llvm()
         _entered() is
+            Ghul.Internal.THREAD_LOCALS.current.scope = _scope
             Ghul.Internal.THREAD_LOCALS.current.is_started_thread = true
         si
 
@@ -238,6 +244,7 @@ namespace Concurrency is
 
         @IF.llvm()
         _start(stack_size: int) is
+            _scope = Ghul.Internal.THREAD_LOCALS.current.scope
             _joining = Ghul.Internal.LOCK()
             _finishing = Ghul.Internal.LOCK()
             _waiters = Collections.LIST[(inbox: Ghul.Internal.INBOX, continuation: () -> void)]()

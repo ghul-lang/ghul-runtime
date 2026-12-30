@@ -36,6 +36,7 @@ namespace Concurrency is
             let waiter = Ghul.Internal.WAIT[bool].start(() is si)
             _waiters.enqueue(waiter)
             _guard.exit()
+            waiter.register()
 
             return waiter.future
         si
@@ -189,6 +190,7 @@ namespace Concurrency is
             let waiter = Ghul.Internal.WAIT[bool].start(() is si)
             _waiters.enqueue(waiter)
             _guard.exit()
+            waiter.register()
 
             return waiter.future
         si
@@ -287,6 +289,7 @@ namespace Concurrency is
             let waiter = Ghul.Internal.WAIT[T].start(() is si)
             _waiters.enqueue(waiter)
             _guard.exit()
+            waiter.register()
 
             return waiter.future
         si

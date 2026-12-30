@@ -6,13 +6,19 @@ namespace Ghul.Internal is
     // A leaf wait is a wait on something outside the code that awaits it:
     // the clock, a lock, a channel, later a socket. Every leaf wait starts
     // here, saying how to abandon it, so whatever comes to cancel waits
-    // finds each one in one place rather than in every leaf. Nothing
-    // abandons a wait yet but tests.
+    // finds each one in one place rather than in every leaf. `register`
+    // then puts the wait in the scope of the code that waits, if it has
+    // one, and cancelling that abandons the wait (cancellation.ghul). Any
+    // thread can abandon a wait.
     class WAIT is
         _abandon: (Ghul.Exception) -> void
         _abandoned: int field
 
         _recorded: LIST[WAIT]? static
+
+        // Where the wait is in its scope's list, while it is in one.
+        // Guarded by the scopes' lock.
+        entry: Concurrency.SCOPE_ENTRY? public
 
         init(abandon: (Ghul.Exception) -> void) is
             _abandon = abandon
@@ -34,10 +40,65 @@ namespace Ghul.Internal is
             fi
         si
 
-        // What a wait on a .NET operation passes to it so that abandoning
-        // the wait cancels the operation. None can, yet.
+        // Puts the wait in the current scope, if there is one. Called once
+        // everything that abandoning the wait undoes is set up.
+        register() is
+            if let scope = Concurrency.CANCEL_SCOPE.current then
+                scope.add(self)
+            fi
+        si
+
+        // Takes the wait out of its scope, once it has completed.
+        finished() is
+            if entry? then
+                Concurrency.CANCEL_SCOPE.remove(self)
+            fi
+        si
+
+        // Starts a wait on a .NET operation that is passed `token`. If the
+        // wait is abandoned, the operation throws, and `thrown` answers what
+        // to throw in its place. The caller calls `finished` in the end.
         @IF.dotnet()
-        token: System.Threading.CancellationToken => System.Threading.CancellationToken.none
+        on_operation() -> WAIT static is
+            if !Concurrency.CANCEL_SCOPE.current? then
+                return start(_do_nothing)
+            fi
+
+            let source = System.Threading.CancellationTokenSource()
+            let reasons = LIST[Ghul.Exception](1)
+
+            let wait = start((reason: Ghul.Exception) is
+                reasons.add(reason)
+
+                // What the operation calls back runs on the thread pool, and
+                // not inside whoever cancels.
+                let _ = source.cancel_async()
+            si)
+
+            wait._source = source
+            wait._reasons = reasons
+            wait.register()
+
+            return wait
+        si
+
+        @IF.dotnet()
+        _do_nothing(reason: Ghul.Exception) static is si
+
+        @IF.dotnet()
+        _source: System.Threading.CancellationTokenSource?
+
+        @IF.dotnet()
+        _reasons: LIST[Ghul.Exception]?
+
+        @IF.dotnet()
+        token: System.Threading.CancellationToken pure => if let source = _source then source.token else System.Threading.CancellationToken.none fi
+
+        // What the wait throws where its operation threw `e`, because it was
+        // cancelled.
+        @IF.dotnet()
+        thrown(e: System.OperationCanceledException) -> Ghul.Exception =>
+            if let reasons = _reasons /\ reasons.count > 0 then reasons[0] else e fi
 
         // Tests only: from now on, keeps every wait started, in order, in
         // `recorded_for_testing`.
@@ -106,7 +167,42 @@ namespace Ghul.Internal is
 
         // Completes the wait with `value`, answering false where it was
         // abandoned and the value was not taken.
-        complete(value: T) -> bool => _completer.try_set_result(value)
+        complete(value: T) -> bool is
+            let taken = _completer.try_set_result(value)
+
+            finished()
+
+            return taken
+        si
+
+        // Fails the wait with `exception`, answering false where it was
+        // abandoned.
+        fail(exception: Ghul.Exception) -> bool is
+            let taken = _completer.try_set_exception(exception)
+
+            finished()
+
+            return taken
+        si
+
+        // Completes the wait as `future` completes.
+        follow(future: Future[T]) -> Future is
+            try
+                complete(await future)
+            catch e: Ghul.Exception
+                fail(e)
+            yrt
+        si
+
+        // Another thread can complete the wait before it is in the scope's
+        // list, and then `complete` doesn't find it there.
+        register() is
+            super.register()
+
+            if _completer.task.is_completed then
+                finished()
+            fi
+        si
 
         // A completer whose future resumes what awaits it through the
         // awaiting thread's own loop, never inside whoever completes it.

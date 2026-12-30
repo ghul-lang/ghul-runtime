@@ -130,6 +130,7 @@ namespace Ghul.Internal is
                 let wait = WAIT[Result[Signal, Error]].start(() is si)
 
                 _waiting.enqueue(wait)
+                wait.register()
 
                 return wait.future
             finally
@@ -245,6 +246,14 @@ namespace Ghul.Internal is
     // Signals as the loader hands them over, one for each operation started.
     @IF.wasm()
     class SIGNALS is
+        // The signals that arrived for a wait that was cancelled, by name,
+        // for the next call.
+        _late: Collections.MAP[string, int] static
+
+        init() static is
+            _late = Collections.MAP[string, int]()
+        si
+
         next(signal: Signal) -> Future[Result[Signal, Error]] static is
             let name =
                 case signal
@@ -253,7 +262,16 @@ namespace Ghul.Internal is
                 when Signal.HANG_UP then "SIGHUP"
                 esac
 
-            let (status, _) = await HOST_OPERATION.wait(_next(name))
+            let late = if _late.contains_key(name) then _late[name] else 0 fi
+
+            if late > 0 then
+                _late[name] = late - 1
+                return Result.OK[Signal, Error](signal)
+            fi
+
+            let (status, _) = await HOST_OPERATION.wait(_next(name), _ is
+                _late[name] = (if _late.contains_key(name) then _late[name] else 0 fi) + 1
+            si)
 
             if status != HOST_INBOX.DONE then
                 return Result.ERROR[Signal, Error](Error.UNSUPPORTED("a wasm program can handle signals only under Node 24 or later"))

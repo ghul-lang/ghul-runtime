@@ -1,0 +1,39 @@
+use default
+use Concurrency.Future
+
+// Other code runs while a function awaits `pause`, and can change what an
+// earlier check read, so the check doesn't hold after the await. Calling
+// `pause` changes nothing the caller can see, so it still holds there.
+
+class HOLDER is
+    name: string? public
+    init() is si
+si
+
+awaited(h: HOLDER) -> Future is
+    if h.name? then
+        await Concurrency.pause()
+        write_line("{h.name.length}")   // error
+    fi
+si
+
+only_called(h: HOLDER) -> Future is
+    if h.name? then
+        let pausing = Concurrency.pause()
+        write_line("{h.name.length}")   // no error
+        await pausing
+    fi
+si
+
+clears(h: HOLDER) -> Future is
+    h.name = null
+    await Concurrency.pause()
+si
+
+let h = HOLDER()
+h.name = "name"
+
+let waiting = awaited(h)
+clears(h).wait()
+waiting.wait()
+only_called(h).wait()

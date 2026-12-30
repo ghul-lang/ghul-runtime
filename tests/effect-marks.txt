@@ -194,7 +194,7 @@ PURE_ATTRIBUTE Ghul.Internal.STRING_CONSTRUCTORS: System.String from_joined[T](S
 PURE_ATTRIBUTE Ghul.Internal.STRING_CONSTRUCTORS: System.String from_joined[T](System.Collections.Generic.IEnumerable`1[T], System.String)
 PURE_ATTRIBUTE,STABLE_ATTRIBUTE Ghul.Internal.UNION_ATTRIBUTE: System.Type[] $get_variants()
 INFERRED_STORE_FREE_ATTRIBUTE Ghul.Internal.WAIT: System.Collections.Generic.List`1[Ghul.Internal.WAIT] $get_recorded_for_testing()
-INFERRED_STORE_FREE_ATTRIBUTE Ghul.Internal.WAIT: System.Threading.CancellationToken $get_token()
+PURE_ATTRIBUTE Ghul.Internal.WAIT: System.Threading.CancellationToken $get_token()
 PURE_ATTRIBUTE Ghul.Internal.WIDENINGS: Double int_to_double(Int32)
 PURE_ATTRIBUTE Ghul.Internal.WIDENINGS: Double long_to_double(Int64)
 PURE_ATTRIBUTE Ghul.Internal.WIDENINGS: Double single_to_double(Single)

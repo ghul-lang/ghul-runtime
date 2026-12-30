@@ -32,13 +32,18 @@ namespace Process is
     /// whatever its exit status, or with an `Error` where it could not be
     /// started. The program runs while the caller's other tasks go on. A
     /// wasm program run anywhere but Node cannot start a program, and is
-    /// told so.
+    /// told so. If the scope this runs in is cancelled, the program goes
+    /// on: run a `Command` to have it killed.
     ///
     /// - file_name: the program to run; a name with no directory is
     ///   looked for on the `PATH`
     /// - arguments: the arguments to pass, each as one argument
     @IF.dotnet()
-    run(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] is
+    run(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] =>
+        Concurrency.cancellable(Concurrency.CANCEL_SCOPE.run_in(null, () => _run_file(file_name, arguments)))
+
+    @IF.dotnet()
+    _run_file(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] is
         let start_info = System.Diagnostics.ProcessStartInfo(file_name)
 
         for argument in arguments do
@@ -78,7 +83,8 @@ namespace Process is
     /// whatever its exit status, or with an `Error` where it could not be
     /// started. The program runs while the caller's other tasks go on. A
     /// wasm program run anywhere but Node cannot start a program, and is
-    /// told so.
+    /// told so. If the scope this runs in is cancelled, the program goes
+    /// on: run a `Command` to have it killed.
     ///
     /// - file_name: the program to run; a name with no directory is
     ///   looked for on the `PATH`
@@ -87,7 +93,12 @@ namespace Process is
     run(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] is
         let copied = arguments |> LIST()
 
-        return await Concurrency.start(() => Ghul.Internal.PROCESS_HOST.run_here(file_name, copied))
+        return await Concurrency.cancellable(_run_on_a_thread(file_name, copied))
+    si
+
+    @IF.llvm()
+    _run_on_a_thread(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] is
+        return await Concurrency.start(() => Ghul.Internal.PROCESS_HOST.run_here(file_name, arguments))
     si
 
     /// Runs `file_name` with `arguments`, sharing this process's standard
@@ -96,13 +107,15 @@ namespace Process is
     /// whatever its exit status, or with an `Error` where it could not be
     /// started. The program runs while the caller's other tasks go on. A
     /// wasm program run anywhere but Node cannot start a program, and is
-    /// told so.
+    /// told so. If the scope this runs in is cancelled, the program goes
+    /// on: run a `Command` to have it killed.
     ///
     /// - file_name: the program to run; a name with no directory is
     ///   looked for on the `PATH`
     /// - arguments: the arguments to pass, each as one argument
     @IF.wasm()
-    run(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] => Ghul.Internal.PROCESS_HOST.run_beside(file_name, arguments)
+    run(file_name: string, arguments: Iterable[string]) -> Future[Ghul.Result[Output, Error]] =>
+        Concurrency.cancellable(Concurrency.CANCEL_SCOPE.run_in(null, () => Ghul.Internal.PROCESS_HOST.run_beside(file_name, arguments)))
 si
 
 namespace Ghul.Internal is

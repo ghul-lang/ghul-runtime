@@ -189,6 +189,7 @@ namespace Ghul.Internal is
             let watch = WATCH(descriptor, events, Concurrency.SCHEDULER.route_here(() is wait.complete(watch_box[0].failure) si))
             watch_box.add(watch)
             _only._add(watch)
+            wait.register()
 
             return wait.future
         si

@@ -1,0 +1,174 @@
+// Cancelling from another thread, and what a scope does to the programs and
+// threads that are started in it.
+use default
+use Ghul.Result
+use Concurrency.Future
+use Concurrency.CancelledException
+use Concurrency.Channel
+use Concurrency.Scope
+use Concurrency.Semaphore
+use Concurrency.sleep
+use Concurrency.timeout
+use Process.Command
+
+LONG: int => 60_000
+
+// The line that was received, or the failure.
+said(result: Result[string?, IO.Error]) -> string =>
+    case result
+    when failed: Result.ERROR[string?, IO.Error] then "{failed.error}"
+    else "{result!}"
+    esac
+
+nap(milliseconds: int) -> Future is
+    await sleep(milliseconds)
+si
+
+cancels(scope: Scope, milliseconds: int) -> Concurrency.Thread =>
+    Concurrency.start(() is
+        Concurrency.run(() => nap(milliseconds))
+        scope.cancel()
+    si)
+
+from_another_thread() -> Future is
+    let sleeping = Scope()
+    let first = cancels(sleeping, 20)
+    write_line("a sleep: {await sleeping.run(() => nap(LONG))}")
+    await first
+
+    let receiving = Scope()
+    let channel = Channel[int]()
+    let second = cancels(receiving, 20)
+    write_line("a channel: {await receiving.run(() => channel.receive())}")
+    await second
+
+    let accepting = Scope()
+    let listener = use await Net.Tcp.listen(Net.Endpoint(Net.Address.LOOPBACK, 0))!
+    let third = cancels(accepting, 20)
+    let accepted = await accepting.run(() => listener.accept())
+    write_line("an accept: {if accepted? then "a connection" else "cancelled" fi}")
+    await third
+si
+
+on_another_thread() -> Future is
+    write_line("a body on another thread: {await timeout(20, () => Concurrency.start(() => nap(LONG)))}")
+
+    let outside = await timeout(LONG, () => Concurrency.start(() => nap(1)))
+    write_line("in time: {outside}")
+si
+
+permits_are_kept() -> Future is
+    let semaphore = Semaphore(0)
+    let held mut = 0
+    let rounds = 2000
+
+    let scopes = repeat(0, rounds) |> map(_ => Scope()) |> ARRAY()
+    let next = Channel[int]()
+
+    let canceller = Concurrency.start(() is
+        for i in 0..rounds do
+            scopes[next.take()].cancel()
+        od
+    si)
+
+    for i in 0..rounds do
+        let waiting = scopes[i].run(() => semaphore.acquire())
+
+        next.send(i)
+        semaphore.release()
+
+        if (await waiting)? then
+            held = held + 1
+        fi
+    od
+
+    await canceller
+    write_line("permits: {held + semaphore.available} of {rounds}")
+si
+
+values_are_kept() -> Future is
+    let channel = Channel[int]()
+    let rounds = 2000
+    let received mut = 0L
+
+    let scopes = repeat(0, rounds) |> map(_ => Scope()) |> ARRAY()
+    let next = Channel[int]()
+
+    let canceller = Concurrency.start(() is
+        for i in 0..rounds do
+            scopes[next.take()].cancel()
+        od
+    si)
+
+    for i in 0..rounds do
+        let waiting = scopes[i].run(() => channel.receive())
+
+        next.send(i)
+        channel.send(i)
+
+        let value = await waiting
+
+        received = received + if value? then value! else await channel.receive() fi
+    od
+
+    await canceller
+    write_line("values: they add up to {received}")
+si
+
+run_and_mark(command: Command) -> Future[Result[Process.Output, IO.Error]] => Process.run(command)
+
+programs() -> Future is
+    let clock = Time.Stopwatch.start_new()
+    let ran = await timeout(50, () => Process.run(Command("sleep", ["60"])))
+
+    write_line("a program: {ran}, at once {clock.elapsed_milliseconds < 20000L}")
+
+    let child = use await Process.start(Command("sleep", ["60"]))!
+
+    write_line("waiting for a program: {await timeout(20, () => child.exited)}, it still runs {!child.exit_code?}")
+    write_line("wait with a time: {await child.wait(20)}")
+    child.kill()
+    write_line("then it ends with {await child.exited}")
+
+    let echo = use await Process.start(Command("cat", []))!
+
+    write_line("its output: {said(await timeout(20, () => echo.output.receive_line()))}")
+    await echo.input.send_line("late")!
+    write_line("the next line: {said(await echo.output.receive_line())}")
+
+    // Nothing reads what is sent, so the send waits.
+    let deaf = use await Process.start(Command("sleep", ["60"]))!
+    let much = repeat(97ub, 1000000) |> ARRAY()
+
+    write_line("its input: {await timeout(50, () => deaf.input.send(much))}")
+    write_line("run by name: {await timeout(20, () => Process.run("sleep", ["1"]))}")
+si
+
+fifos() -> Future is
+    let path = "{IO.Path.get_temp_path()}/ghul-cancellation-{Process.id()}"
+
+    IO.Posix.make_fifo(path)!
+
+    write_line("a FIFO with no writer: {said(await timeout(50, () => read_from(path)))}")
+    IO.File.delete(path)
+si
+
+read_from(path: string) -> Future[Result[string?, IO.Error]] is
+    let fifo = use await IO.Posix.open(path, IO.Posix.Access.READ)!
+
+    return await fifo.receive_line()
+si
+
+names() -> Future is
+    let found = await timeout(LONG, () => Net.resolve("localhost"))
+
+    write_line("a name: {found?}")
+si
+
+from_another_thread().wait()
+on_another_thread().wait()
+permits_are_kept().wait()
+values_are_kept().wait()
+programs().wait()
+fifos().wait()
+names().wait()
