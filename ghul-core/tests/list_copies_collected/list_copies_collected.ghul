@@ -1,0 +1,96 @@
+// Copies of lists whose elements hold references, while another thread collects all
+// the time. A collection stops the copying thread anywhere, also in the middle of a copy.
+use default
+use Concurrency
+
+struct Entry(key: string public, number: int public, value: string public);
+
+let is_done = AtomicBool(false)
+let collections = AtomicInt(0)
+
+let collector = start(() is
+    while !is_done.load() do
+        Ghul.GC.get_total_memory(true)
+        collections.increment()
+
+        // Take cells that a collection freed, and write to them.
+        let garbage = LIST[string]()
+
+        for i in 0..2000 do
+            garbage.add("garbage {i}")
+        od
+    od
+si)
+
+made(from: int, count: int) -> LIST[Entry] is
+    let result = LIST[Entry]()
+
+    for i in from..from + count do
+        result.add(Entry("k{i}", i, "v{i}"))
+    od
+
+    result
+si
+
+are_right(entries: LIST[Entry], number: int -> int) -> bool is
+    for i in 0..entries.count do
+        let entry = entries[i], n = number(i)
+
+        if entry.number != n \/ !(entry.key =~ "k{n}") \/ !(entry.value =~ "v{n}") then
+            return false
+        fi
+    od
+
+    true
+si
+
+let wrong mut = 0
+
+let rounds mut = 0
+
+// However slow the machine is, there are at least this many collections.
+while rounds < 60 \/ collections.load() < 20 do
+    rounds = rounds + 1
+
+    // Only the copy keeps the elements alive afterwards.
+    let entries = LIST[Entry]()
+
+    for part in 0..10 do
+        entries.add_range(made(part * 100, 100))
+    od
+
+    let taken = made(0, 1000).get_range(100, 800)
+    let array = made(0, 500).to_array()
+    let copy = LIST[Entry]()
+
+    copy.add_range(array)
+
+    // A list added to itself, and inserted into itself.
+    let twice = made(0, 300)
+
+    twice.add_range(twice)
+
+    let inserted = made(0, 300)
+
+    inserted.insert_range(100, inserted)
+
+    // Part of a list added to the same list.
+    let part = made(0, 300)
+
+    part.add_range(part.get_range(50, 200))
+
+    if
+        entries.count != 1000 \/ !are_right(entries, i => i) \/
+        taken.count != 800 \/ !are_right(taken, i => i + 100) \/
+        copy.count != 500 \/ !are_right(copy, i => i) \/
+        twice.count != 600 \/ !are_right(twice, i => i % 300) \/
+        inserted.count != 600 \/ !are_right(inserted, i => if i < 100 then i elif i < 400 then i - 100 else i - 300 fi) \/
+        part.count != 500 \/ !are_right(part, i => if i < 300 then i else i - 250 fi)
+    then
+        wrong = wrong + 1
+    fi
+od
+
+is_done.store(true)
+collector.join()
+write_line("wrong: {wrong}")

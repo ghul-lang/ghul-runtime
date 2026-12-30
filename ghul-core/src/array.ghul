@@ -52,6 +52,44 @@ namespace Ghul is
     @intrinsic("array.set")
     _array_set[E](array: ARRAY[E], index: int, value: E)
 
+    // Copies `count` elements of `from`, starting at `from_index`, to `to`, starting at
+    // `to_index`. Unchecked: both arrays must have them. The two ranges mustn't overlap.
+    @IF.llvm()
+    _array_copy[E](from: ARRAY[E], from_index: int, to: ARRAY[E], to_index: int, count: int) is
+        if count < _BLOCK_COPY then
+            for i in 0..count do
+                _array_set(to, to_index + i, from[from_index + i])
+            od
+        else
+            let size = word(_element_size[E]())
+
+            _copy_memory(_elements(to) + word(to_index) * size, _elements(from) + word(from_index) * size, word(count) * size)
+        fi
+    si
+
+    @IF.wasm()
+    _array_copy[E](from: ARRAY[E], from_index: int, to: ARRAY[E], to_index: int, count: int) is
+        for i in 0..count do
+            _array_set(to, to_index + i, from[from_index + i])
+        od
+    si
+
+    // From how many elements a block copy is worth its call.
+    @IF.llvm()
+    _BLOCK_COPY: int => 16
+
+    @IF.llvm()
+    @intrinsic("interop.elements")
+    _elements[E](array: ARRAY[E]) -> word
+
+    @IF.llvm()
+    @intrinsic("type.size_of")
+    _element_size[E]() -> int
+
+    @IF.llvm()
+    @extern("", "memcpy")
+    _copy_memory(destination: word, source: word, length: word) -> word
+
     // The number of elements to grow a backing array to, when it holds
     // `current` and must hold at least `needed`: about double. Past a small
     // size it is one of 2^k - 32, whatever an element's size, so that an

@@ -89,7 +89,9 @@ namespace Collections is
         ///
         /// - item: the element to add
         add(item: T) is
-            _ensure_room(_count + 1);
+            if _count == _items.count then
+                _grow(_count + 1);
+            fi
 
             Ghul._array_set(_items, _count, item);
             _count = _count + 1;
@@ -99,9 +101,15 @@ namespace Collections is
         ///
         /// - source: the elements to add
         add_range(source: Iterable[T]) is
-            for value in source do
-                add(value);
-            od
+            if let list: LIST[T] = source then
+                _append(list._items, 0, list._count);
+            elif let array: ARRAY[T] = source then
+                _append(array, 0, array.count);
+            else
+                for value in source do
+                    add(value);
+                od
+            fi
         si
 
         /// Inserts `item` at `index`, moving the elements from there on up
@@ -353,12 +361,8 @@ namespace Collections is
         /// The elements, in order, copied into a new array.
         to_array() -> ARRAY[T] is
             let result = Ghul._array_new[T](_count);
-            let i mut = 0;
 
-            while i < _count do
-                Ghul._array_set(result, i, _items[i]);
-                i = i + 1;
-            od
+            Ghul._array_copy(_items, 0, result, 0, _count);
 
             return result;
         si
@@ -371,12 +375,8 @@ namespace Collections is
             _check_range(index, count);
 
             let result = LIST[T](count);
-            let i mut = 0;
 
-            while i < count do
-                result.add(_items[index + i]);
-                i = i + 1;
-            od
+            result._append(_items, index, count);
 
             return result;
         si
@@ -412,30 +412,33 @@ namespace Collections is
                 throw Ghul.ArgumentException("Destination array was not long enough. Check the destination index, length, and the array's lower bounds.");
             fi
 
-            let i mut = 0;
-
-            while i < count do
-                Ghul._array_set(array, array_index + i, _items[index + i]);
-                i = i + 1;
-            od
+            Ghul._array_copy(_items, index, array, array_index, count);
         si
 
         /// An iterator over the elements, in order.
         iterator: Iterator[T] => LIST_ITERATOR[T](_items, _count);
 
+        // Adds `count` elements of `items` at the end, from the one at `index`.
+        _append(items: ARRAY[T], index: int, count: int) is
+            _ensure_room(_count + count);
+
+            Ghul._array_copy(items, index, _items, _count, count);
+            _count = _count + count;
+        si
+
         _ensure_room(needed: int) is
-            if needed <= _items.count then
-                return;
+            if needed > _items.count then
+                _grow(needed);
             fi
+        si
 
+        // Moves the elements to a larger array. If this were inlined, `add` would be too
+        // large to inline into a loop that calls it.
+        @Ghul.MethodImpl(Ghul.MethodImplOptions.NO_INLINING)
+        _grow(needed: int) is
             let grown = Ghul._array_new[T](Ghul._grown_capacity(_items.count, needed));
-            let i mut = 0;
 
-            while i < _count do
-                Ghul._array_set(grown, i, _items[i]);
-                i = i + 1;
-            od
-
+            Ghul._array_copy(_items, 0, grown, 0, _count);
             _items = grown;
         si
     si
