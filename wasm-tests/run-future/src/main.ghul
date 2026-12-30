@@ -80,3 +80,21 @@ run(() => task_a())
 for line in log do
     write_line(line)
 od
+
+// Work that is already queued runs even when what is waited for is a delay
+// of no length, so waiting for one again and again gets the work done.
+several_pauses() -> Future is
+    await pause()
+    await pause()
+    await pause()
+si
+
+let queued = several_pauses()
+let waits mut = 0
+
+while !queued.is_completed /\ waits < 100 do
+    run(() => sleep(0))
+    waits = waits + 1
+od
+
+write_line("queued work completes: {queued.is_completed}")

@@ -65,7 +65,10 @@ namespace Ghul.Internal is
                 text = HOST_INBOX.text_of(bytes, 0, bytes.count)
             fi
 
-            let (status, answer) = await HOST_OPERATION.wait(start(method, url, headers, text, timeout_ms, follow))
+            let (status, answer) = await HOST_OPERATION.wait(
+                start(method, url, headers, text, timeout_ms, follow),
+                late => release_handle(int.parse(late.split('\n')[0]))
+            )
 
             if status != HOST_INBOX.DONE then
                 return Result.ERROR[HOST_RESPONSE, Error](failure(status, answer, url))
