@@ -1,0 +1,107 @@
+// Copies of many elements at once: from lists, arrays and other sequences, below and
+// above the size from which a copy is made as one block.
+use default
+
+struct Pair(name: string public, value: double public);
+
+trait Named is
+    name: string
+si
+
+class Dog(name: string public): Named is si
+
+counted(n: int) -> int{} is
+    for i in 0..n do
+        yield i
+    od
+si
+
+is_run(xs: LIST[int], count: int) -> bool => xs.count == count /\ 0..count |> all(i => xs[i] == i)
+
+for n in [0, 1, 15, 16, 17, 1000] do
+    let source = LIST[int]()
+
+    for i in 0..n do
+        source.add(i)
+    od
+
+    let from_list = LIST[int](), from_array = LIST[int](), from_generator = LIST[int]()
+
+    from_list.add_range(source)
+    from_array.add_range(source.to_array())
+    from_generator.add_range(counted(n))
+
+    let target = repeat(-1, n + 2) |> ARRAY()
+
+    source.copy_to(target, 1)
+
+    let copied = target[0] == -1 /\ target[n + 1] == -1 /\ 0..n |> all(i => target[i + 1] == i)
+
+    // Its own elements, with and without room for them.
+    let twice = LIST[int](source)
+
+    twice.add_range(twice)
+    twice.add_range(twice)
+
+    let doubled = twice.count == n * 4 /\ 0..n * 4 |> all(i => twice[i] == i % n)
+
+    write_line("{n}: {is_run(from_list, n)} {is_run(from_array, n)} {is_run(from_generator, n)} {is_run(source.get_range(0, n), n)} {copied} {doubled}")
+
+    // A copy doesn't change with the list.
+    if n > 0 then
+        let copy = source.to_array()
+
+        source[0] = 99
+        write_line("{copy[0]} {from_list[0]}")
+    fi
+od
+
+let names = LIST[string](), pairs = LIST[Pair]()
+
+for i in 0..40 do
+    names.add("n{i}")
+    pairs.add(Pair("p{i}", double(i) / 2.0))
+od
+
+let more_names = LIST[string](["first"]), more_pairs = LIST[Pair]()
+
+more_names.add_range(names)
+more_names.add_range(names.get_range(10, 20))
+more_pairs.add_range(pairs)
+more_pairs.add_range(pairs.to_array())
+write_line("{more_names.count} {more_names[0]} {more_names[40]} {more_names[60]}")
+write_line("{more_pairs.count} {more_pairs[79].name} {more_pairs[79].value}")
+
+// A list or an array of a more derived type.
+let dogs = LIST[Dog]()
+
+for i in 0..20 do
+    dogs.add(Dog("d{i}"))
+od
+
+let named = LIST[Named]()
+
+named.add_range(dogs)
+named.add_range(dogs.to_array())
+write_line("{named.count} {named[19].name} {named[39].name}")
+
+// The elements have to stay alive while the lists that they were copied from don't.
+kept() -> LIST[string] is
+    let result = LIST[string]()
+
+    for i in 0..200 do
+        let part = LIST[string]()
+
+        for j in 0..50 do
+            part.add("{i}/{j}")
+        od
+
+        result.add_range(part)
+    od
+
+    result
+si
+
+let strings = kept()
+
+write_line("{strings.count} {0..strings.count |> all(i => strings[i] =~ "{i / 50}/{i % 50}")}")

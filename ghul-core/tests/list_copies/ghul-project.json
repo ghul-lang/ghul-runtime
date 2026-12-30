@@ -1,0 +1,9 @@
+{
+    "name": "list-copies",
+    "targets": ["wasm"],
+    "sources": ["*.ghul"],
+    "diagnostics": { "suppress": ["assembly-attribute-unmatched"] },
+    "dependencies": {
+        "ghul-runtime": { "path": "../../.." }
+    }
+}
