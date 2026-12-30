@@ -1061,11 +1061,12 @@ namespace Concurrency is
         // the inbox. A look costs about as much as the smallest piece.
         TURNS_BETWEEN_LOOKS: int static => 16
 
-        // Delays and the inbox are looked at whenever nothing is queued, and
-        // after every few pieces of work, so work that goes on queueing more
-        // keeps neither waiting.
+        // What is queued at the start runs first, even if `state` is a delay
+        // that is already due. After that, delays and the inbox are looked at
+        // whenever nothing is queued, and after every few pieces of work, so
+        // work that goes on queueing more keeps neither waiting.
         _run_until(state: TASK_STATE) is
-            let turns mut = 0
+            let turns mut = _ready.count
 
             while !state.is_completed do
                 if turns > 0 /\ _ready.count > 0 then
