@@ -46,7 +46,12 @@ si
 
 let wrong mut = 0
 
-for round in 0..60 do
+let rounds mut = 0
+
+// However slow the machine is, there are at least this many collections.
+while rounds < 60 \/ collections.load() < 20 do
+    rounds = rounds + 1
+
     // Only the copy keeps the elements alive afterwards.
     let entries = LIST[Entry]()
 
@@ -88,4 +93,4 @@ od
 
 is_done.store(true)
 collector.join()
-write_line("wrong: {wrong}, collected: {collections.load() > 20}")
+write_line("wrong: {wrong}")
