@@ -575,10 +575,10 @@ namespace Ghul.Internal is
                     if moment.kind == DateTimeKind.UTC then
                         result.append("Z")
                     elif moment.kind == DateTimeKind.LOCAL then
-                        result.append("+00:00")
+                        result.append(_offset_text(DateTime.local_offset, 3))
                     fi
                 elif c == 'z' then
-                    result.append(if run == 1 then "+0" elif run == 2 then "+00" else "+00:00" fi)
+                    result.append(_offset_text(if moment.kind == DateTimeKind.UTC then TimeSpan.zero else DateTime.local_offset fi, run))
                 elif c == '\'' \/ c == '"' then
                     let close = format.index_of(c, i + 1)
                     let end = if close < 0 then format.length else close fi
@@ -722,6 +722,7 @@ namespace Ghul.Internal is
 
             if at < text.length /\ text[at] == 'Z' then
                 kind = DateTimeKind.LOCAL
+                ticks = ticks + DateTime.local_offset.ticks
                 at = at + 1
             fi
 

@@ -1,6 +1,6 @@
 // .NET's names for these types are kept, so source written against .NET
 // builds here unchanged. There are no time zones on the source-core
-// targets: local time is UTC, so a moment's local offset is zero.
+// targets: local time is always `DateTime.local_offset` from UTC.
 @@suppress("non-upper-snake-case-name")
 
 namespace Time is
@@ -29,23 +29,26 @@ namespace Time is
             _check_utc(ticks - offset.ticks)
         si
 
-        /// The moment `date_time` is: at offset zero, there being no local
-        /// time zone to give another.
+        /// The moment `date_time` is: at offset zero if it is marked UTC, and
+        /// otherwise at `DateTime.local_offset`.
         ///
         /// - date_time: the moment
         init(date_time: DateTime) is
-            init(date_time.ticks, TimeSpan.zero)
+            init(date_time.ticks, if date_time.kind == DateTimeKind.UTC then TimeSpan.zero else DateTime.local_offset fi)
         si
 
         /// The moment whose clock time is `date_time`, `offset` from UTC.
-        /// Throws `Ghul.ArgumentException` where `date_time` is marked UTC or
-        /// local and `offset` is not zero.
+        /// Throws `Ghul.ArgumentException` if `date_time` is marked UTC and
+        /// `offset` is not zero, or it is marked local and `offset` is not
+        /// `DateTime.local_offset`.
         ///
         /// - date_time: the clock time
         /// - offset: its offset from UTC
         init(date_time: DateTime, offset: TimeSpan) is
-            if date_time.kind != DateTimeKind.UNSPECIFIED /\ offset.ticks != 0L then
-                throw ArgumentException("the offset of a UTC or local time must be zero")
+            if date_time.kind == DateTimeKind.UTC /\ offset.ticks != 0L then
+                throw ArgumentException("the offset of a UTC time must be zero")
+            elif date_time.kind == DateTimeKind.LOCAL /\ offset.ticks != DateTime.local_offset.ticks then
+                throw ArgumentException("the offset of a local time must be the local offset")
             fi
 
             init(date_time.ticks, offset)
@@ -68,9 +71,8 @@ namespace Time is
         /// The current time, in UTC.
         utc_now: DateTimeOffset static => DateTimeOffset(DateTime.utc_now.ticks, TimeSpan.zero)
 
-        /// The current time. With no time zone to convert to, this is
-        /// `utc_now`.
-        now: DateTimeOffset static => utc_now
+        /// The current time, at `DateTime.local_offset`.
+        now: DateTimeOffset static => utc_now.to_local_time()
 
         /// 1970-01-01T00:00:00 at offset zero, where Unix time starts.
         unix_epoch: DateTimeOffset static => DateTimeOffset(DateTime.unix_epoch.ticks, TimeSpan.zero)
@@ -111,8 +113,8 @@ namespace Time is
         /// The moment in UTC.
         utc_date_time: DateTime => DateTime(utc_ticks, DateTimeKind.UTC)
 
-        /// The moment in local time, which is UTC.
-        local_date_time: DateTime => DateTime(utc_ticks, DateTimeKind.LOCAL)
+        /// The moment in local time, `DateTime.local_offset` from UTC.
+        local_date_time: DateTime => DateTime(utc_ticks + DateTime.local_offset.ticks, DateTimeKind.LOCAL)
 
         /// The clock time, in ticks since 0001-01-01T00:00:00.
         ticks: long => _clock_ticks
@@ -172,8 +174,8 @@ namespace Time is
         /// The same moment at offset zero.
         to_universal_time() -> DateTimeOffset => DateTimeOffset(utc_ticks, TimeSpan.zero)
 
-        /// The same moment in local time, which is offset zero.
-        to_local_time() -> DateTimeOffset => to_universal_time()
+        /// The same moment in local time, at `DateTime.local_offset`.
+        to_local_time() -> DateTimeOffset => to_offset(DateTime.local_offset)
 
         /// The moment `interval` later, at the same offset.
         ///

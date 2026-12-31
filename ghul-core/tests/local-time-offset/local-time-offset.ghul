@@ -1,0 +1,51 @@
+use default
+use Time.DateTime
+use Time.DateTimeKind
+use Time.DateTimeOffset
+use Time.TimeSpan
+
+let instant = DateTime(2026, 12, 31, 23, 30, 0, DateTimeKind.UTC)
+
+show(instant: DateTime) is
+    let at = DateTimeOffset(instant)
+    let local = at.local_date_time
+
+    write_line("offset {DateTime.local_offset}")
+    write_line("local {local:yyyy-MM-dd HH:mm z zz zzz K} {local.kind == DateTimeKind.LOCAL}")
+    write_line("utc {instant:yyyy-MM-dd HH:mm z zz zzz K}")
+    write_line("unspecified {DateTime(2026, 1, 1):yyyy-MM-dd HH:mm zzz}")
+    write_line("as an offset {at.to_local_time()} {DateTimeOffset(local)} {DateTimeOffset(local) =~ at}")
+    write_line("file time is the same: {local.to_file_time_utc() == instant.to_file_time_utc()}")
+    write_line("parsed {DateTime.parse("2026-12-31T23:30:00Z"):yyyy-MM-dd HH:mm K}")
+
+    let ahead = (DateTime.now - DateTime.utc_now - DateTime.local_offset).total_seconds
+    write_line("now is right: {ahead > -5.0 /\ ahead < 5.0} {DateTimeOffset.now.offset =~ DateTime.local_offset}")
+si
+
+refused(offset: TimeSpan) is
+    try
+        DateTime.local_offset = offset
+        write_line("{offset} is allowed")
+    catch e: Ghul.ArgumentException
+        write_line("{offset} is refused")
+    yrt
+si
+
+show(instant)
+
+DateTime.local_offset = TimeSpan.from_hours(1)
+show(instant)
+
+DateTime.local_offset = TimeSpan(-3, -30, 0)
+show(instant)
+
+refused(TimeSpan.from_hours(15))
+refused(TimeSpan.from_hours(-15))
+refused(TimeSpan.from_seconds(90))
+refused(TimeSpan.from_hours(14))
+
+try
+    DateTimeOffset(DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.LOCAL), TimeSpan.zero)
+catch e: Ghul.ArgumentException
+    write_line("a local time at another offset is refused")
+yrt
