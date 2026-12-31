@@ -1,0 +1,29 @@
+offset 00:00:00
+local 2026-12-31 23:30 +0 +00 +00:00 +00:00 true
+utc 2026-12-31 23:30 +0 +00 +00:00 Z
+unspecified 2026-01-01 00:00 +00:00
+as an offset 12/31/2026 23:30:00 +00:00 12/31/2026 23:30:00 +00:00 true
+file time is the same: true
+parsed 2026-12-31 23:30 +00:00
+now is right: true true
+offset 01:00:00
+local 2027-01-01 00:30 +1 +01 +01:00 +01:00 true
+utc 2026-12-31 23:30 +0 +00 +00:00 Z
+unspecified 2026-01-01 00:00 +01:00
+as an offset 01/01/2027 00:30:00 +01:00 01/01/2027 00:30:00 +01:00 true
+file time is the same: true
+parsed 2027-01-01 00:30 +01:00
+now is right: true true
+offset -03:30:00
+local 2026-12-31 20:00 -3 -03 -03:30 -03:30 true
+utc 2026-12-31 23:30 +0 +00 +00:00 Z
+unspecified 2026-01-01 00:00 -03:30
+as an offset 12/31/2026 20:00:00 -03:30 12/31/2026 20:00:00 -03:30 true
+file time is the same: true
+parsed 2026-12-31 20:00 -03:30
+now is right: true true
+15:00:00 is refused
+-15:00:00 is refused
+00:01:30 is refused
+14:00:00 is allowed
+a local time at another offset is refused

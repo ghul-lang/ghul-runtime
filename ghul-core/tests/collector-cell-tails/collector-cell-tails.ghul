@@ -13,8 +13,14 @@ make_blocks() -> LIST[object] => [ARRAY[long](from(0L) |> take(4000)) for i in 0
 
 // Leaves the addresses of the blocks at the ends of objects that are freed.
 leave_wide(blocks: LIST[object]) is
-    let wide = [Wide(null, null, b) for b in blocks] |> LIST()
-    let arrays = [[b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b, b] for b in blocks] |> LIST()
+    // Add to the lists one at a time. A list made from an array leaves the array, which can't be cleared.
+    let wide = LIST[Wide]()
+    let arrays = LIST[object[]]()
+
+    for b in blocks do
+        wide.add(Wide(null, null, b))
+        arrays.add(repeat[object](b, 46) |> ARRAY())
+    od
 
     assert wide.count == arrays.count
 

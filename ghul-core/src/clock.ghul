@@ -90,7 +90,8 @@ namespace Time is
 
     /// A moment in time, counted in ticks of 100 nanoseconds since
     /// 0001-01-01T00:00:00, as .NET's `System.DateTime` counts it. The
-    /// source-core targets know no time zone, so the time is always UTC.
+    /// source-core targets know no time zones, so local time is `local_offset`
+    /// from UTC all year, and that is zero until a program sets it.
     struct DateTime: Ghul.Formattable, Ghul.Comparable[DateTime] is
         /// The moment in ticks of 100 nanoseconds since 0001-01-01T00:00:00.
         ticks: long
@@ -116,9 +117,27 @@ namespace Time is
             self.kind = kind
         si
 
-        /// The current time. With no time zone to convert to, this is
-        /// `utc_now` marked as local.
-        now: DateTime static => DateTime(utc_now.ticks, DateTimeKind.LOCAL)
+        /// The current local time, `local_offset` from UTC.
+        now: DateTime static => DateTime(utc_now.ticks + _local_offset.ticks, DateTimeKind.LOCAL)
+
+        /// How far local time is ahead of UTC, for the whole program: zero
+        /// until it is set. It has to be a whole number of minutes, no more
+        /// than 14 hours either way. A local time made before it is set
+        /// again keeps its clock time, so set it before using local times.
+        /// .NET doesn't have this member.
+        local_offset: TimeSpan static public => _local_offset, = value is
+            if value.ticks % 600_000_000L != 0L then
+                throw Ghul.ArgumentException("the offset must be a whole number of minutes")
+            fi
+
+            if value.ticks < -504_000_000_000L \/ value.ticks > 504_000_000_000L then
+                throw Ghul.ArgumentOutOfRangeException("value", "the offset must be within 14 hours of UTC")
+            fi
+
+            _local_offset = value
+        si
+
+        _local_offset: TimeSpan static
 
         /// 1970-01-01T00:00:00 in UTC, where Unix time starts.
         unix_epoch: DateTime static => DateTime(_unix_epoch_ticks, DateTimeKind.UTC)
@@ -136,10 +155,11 @@ namespace Time is
         si
 
         /// The moment as a Windows file time: intervals of 100 nanoseconds
-        /// since 1601-01-01T00:00:00 UTC. A moment that is not marked UTC is
-        /// taken as UTC, there being no other time zone.
+        /// since 1601-01-01T00:00:00 UTC. A moment that is not marked local
+        /// is taken as UTC.
         to_file_time_utc() -> long is
-            let file_time = ticks - _file_time_epoch_ticks
+            let offset = if kind == DateTimeKind.LOCAL then _local_offset.ticks else 0L fi
+            let file_time = ticks - offset - _file_time_epoch_ticks
 
             if file_time < 0L then
                 throw Ghul.ArgumentOutOfRangeException("this", "the moment is before 1601")
