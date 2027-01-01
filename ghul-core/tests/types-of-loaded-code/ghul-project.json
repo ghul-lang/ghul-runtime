@@ -1,0 +1,8 @@
+{
+    "name": "types-of-loaded-code",
+    "kind": "program",
+    "targets": ["native"],
+    "sources": ["*.ghul"],
+    "language": { "reflection": "roots" },
+    "dependencies": { "ghul-runtime": { "path": "../../.." } }
+}

@@ -1,0 +1,43 @@
+// Code loaded into the running program adds what it declares to the types that
+// reflection lists. The list is made again after that, from the same types. ghūl's
+// own tests load code that declares some: only the compiler can fill the
+// collection that is added here.
+
+use default
+use Ghul.Internal.TYPE_DESCRIPTIONS
+use Ghul.Reflection.Assembly
+use Ghul.Reflection.BindingFlags
+
+class Own is
+    init() is si
+
+    @test()
+    own_test() is si
+si
+
+@test()
+global_test() is si
+
+listed() -> ARRAY[Ghul.Type] => Assembly.get_entry_assembly().get_types()
+
+show(types: ARRAY[Ghul.Type]) is
+    for type in types do
+        for method in type.get_methods(BindingFlags.PUBLIC | BindingFlags.INSTANCE | BindingFlags.STATIC) do
+            write_line("{type.full_name}: {method.name}")
+        od
+    od
+si
+
+let before = listed()
+
+show(before)
+write_line("kept: {listed() == before}")
+
+TYPE_DESCRIPTIONS.end_added_roots(TYPE_DESCRIPTIONS.begin_added_roots())
+
+let after = listed()
+
+write_line("made again: {after != before}")
+show(after)
+write_line("same types: {(0..before.count) |> all(i => after[i] == before[i])}")
+write_line("found by name: {Ghul.Type.get_type("Own")! == typeof Own}")
