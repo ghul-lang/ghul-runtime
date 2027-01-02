@@ -185,7 +185,7 @@ namespace Ghul.Internal.Collector is
 
     // What is kept for each cell size, once for cells that can hold
     // references and once for cells that can't.
-    // The first word of each is not used.
+    _OLD: int => 0         // unswept blocks that take_new_memory set aside
     _SWEPT: int => 8       // blocks swept since the last mark
     _UNSWEPT: int => 16    // blocks that still carry its marks
     _HELD: int => 24       // free cells, where every allocation takes the slow path
@@ -212,6 +212,9 @@ namespace Ghul.Internal.Collector is
     // Runs of free blocks, a list for each length up to _LONGEST - 1, then one
     // for all longer runs.
     _free_runs: word
+
+    // The same lists, of the runs that take_new_memory set aside.
+    _old_runs: word
     _LONGEST: word => 255w
     _large: word           // the objects too large for a cell
 
@@ -300,9 +303,10 @@ namespace Ghul.Internal.Collector is
     /// Prepares the collector. Called once, before anything is allocated.
     @no_allocate()
     start() is
-        _slots = _map_or_fail(8192w)
+        _slots = _map_or_fail(12288w)
         _class_of = _slots + 4096w
         _free_runs = _slots + 6144w
+        _old_runs = _slots + 8192w
         _regions = _map_or_fail(262144w)
         _first_limit = _read_first_limit()
         _limit = _first_limit
@@ -575,6 +579,74 @@ namespace Ghul.Internal.Collector is
         _add_row(_more_roots, table, word(count))
 
         _unlock()
+    si
+
+    /// Has later allocations use memory the program doesn't have yet, rather
+    /// than free memory in its heap, until the next collection. That suits a
+    /// program that will undo its changes to memory, where writing to a page it
+    /// already has costs more than getting a new one. Where there is no more
+    /// memory to get, it uses what is free in the heap. Other threads still
+    /// use up the free cells they already have.
+    ///
+    /// A program that calls this again and again without undoing its changes
+    /// takes more memory each time, and never gives it back.
+    ///
+    /// - bytes: how much to allocate before the next collection
+    @no_allocate()
+    take_new_memory(bytes: word) is
+        _lock()
+
+        let slot mut = _slots
+        let end = _slots + word(_CLASSES * 64)
+
+        while slot < end do
+            // After an earlier call with no collection since, every block that
+            // isn't swept is already set aside.
+            if read[word](slot, _OLD) == 0w then
+                write[word](slot, _OLD, read[word](slot, _UNSWEPT))
+                write[word](slot, _UNSWEPT, 0w)
+            fi
+
+            slot = slot + word(_SLOT_BYTES)
+        od
+
+        // No collection marks these cells, so the next one finds them again.
+        _fill(_thread_cells(), word(_LISTS_BYTES), 0L)
+
+        _join_runs(_free_runs, _old_runs)
+
+        _allocated = 0w
+        _limit = bytes
+        _unlock()
+    si
+
+    // Moves every free run in one set of lists to another.
+    _join_runs(from: word, to: word) is
+        let at mut = 0w
+
+        while at <= _LONGEST * 8w do
+            let first = read[word](from + at, 0)
+
+            if first != 0w then
+                let others = read[word](to + at, 0)
+
+                if others != 0w then
+                    let last mut = first
+
+                    while read[word](last, _NEXT) != 0w do
+                        last = read[word](last, _NEXT)
+                    od
+
+                    write[word](last, _NEXT, others)
+                    write[word](others, _PREVIOUS, last)
+                fi
+
+                write[word](to + at, 0, first)
+                write[word](from + at, 0, 0w)
+            fi
+
+            at = at + 8w
+        od
     si
 
     /// Memory for C code that is kept until `free` is called on it.
@@ -876,6 +948,11 @@ namespace Ghul.Internal.Collector is
             run = _grow(count)
 
             if run == 0w then
+                _join_runs(_old_runs, _free_runs)
+                run = _find_run(count)
+            fi
+
+            if run == 0w then
                 return 0w
             fi
         fi
@@ -1010,7 +1087,11 @@ namespace Ghul.Internal.Collector is
         let next = read[word](run, _NEXT)
 
         if previous == 0w then
-            write[word](_run_list(read[word](run, _SPAN)), 0, next)
+            // It is the first in its list, or in the one of those set aside.
+            let list = _run_list(read[word](run, _SPAN))
+            let first = if read[word](list, 0) == run then list else list + _old_runs - _free_runs fi
+
+            write[word](first, 0, next)
         else
             write[word](previous, _NEXT, next)
         fi
@@ -1621,16 +1702,30 @@ namespace Ghul.Internal.Collector is
         _stop_others()
 
         _is_due = false
+        _join_runs(_old_runs, _free_runs)
 
         let slot mut = _slots
         let end = _slots + word(_CLASSES * 64)
 
         // Blocks no allocation has needed since the last mark carry its marks.
         while slot < end do
-            let block mut = read[word](slot, _UNSWEPT)
+            let block mut = read[word](slot, _OLD)
+
+            write[word](slot, _OLD, 0w)
+
+            if block == 0w then
+                block = read[word](slot, _UNSWEPT)
+                write[word](slot, _UNSWEPT, 0w)
+            fi
 
             while block != 0w do
-                let next = read[word](block, _NEXT)
+                let next mut = read[word](block, _NEXT)
+
+                // After those set aside come the others.
+                if next == 0w then
+                    next = read[word](slot, _UNSWEPT)
+                    write[word](slot, _UNSWEPT, 0w)
+                fi
 
                 _fill(block + word(_MARKS), read[word](block, _FIRST) - word(_MARKS), 0L)
                 write[word](block, _MARKED, 0w)
