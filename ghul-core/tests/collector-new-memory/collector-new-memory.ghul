@@ -1,0 +1,114 @@
+// Has the collector use only new memory, and checks that the next collection
+// finds the free memory that was set aside.
+
+use default
+
+MEGABYTE: long => 1L << 20
+
+// An array that `is_right` can check.
+numbered(size: int, number: int) -> int[] => repeat(number, size) |> ARRAY()
+
+is_right(xs: int[]) -> bool => xs |> all(x => x == xs[0])
+
+// Replaces some of what is kept, and allocates at least `megabytes` in all, in
+// cells of many sizes and in blocks of their own.
+work(kept: LIST[int[]], round: int, megabytes: int) is
+    let left mut = megabytes << 18
+    let i mut = 0
+
+    while left > 0 do
+        let size = if i % 97 == 0 then 30_000 + i % 7 * 9_000 else 4 + i * 37 % 3_000 fi
+        let one = numbered(size, round + i)
+
+        if i % 11 == 0 then
+            kept[i / 11 % kept.count] = one
+        fi
+
+        left = left - size
+        i = i + 1
+    od
+si
+
+// How much memory the program has from the system, used or free.
+taken() -> long => long.parse(IO.File.read_all_text("/proc/self/statm").split([' '])[0]) * 4096L
+
+let kept = [numbered(1, i) for i in 0..1_000] |> LIST()
+
+work(kept, 0, 100)
+Ghul.GC.get_total_memory(true)
+
+// Until this much is allocated, nothing that is free in the heap is used.
+let before = taken()
+
+Ghul.Internal.Collector.take_new_memory(word(200L * MEGABYTE))
+work(kept, 1, 20)
+write_line("new memory: {taken() - before >= 16L * MEGABYTE}")
+
+// Setting aside twice without a collection between keeps both.
+Ghul.Internal.Collector.take_new_memory(word(200L * MEGABYTE))
+work(kept, 2, 20)
+Ghul.GC.get_total_memory(true)
+write_line("right: {kept |> all(is_right)}")
+
+// The collector collects several times in each of these rounds.
+for round in 3..13 do
+    Ghul.Internal.Collector.take_new_memory(word(8L * MEGABYTE))
+    work(kept, round, 30)
+od
+
+write_line("right: {kept |> all(is_right)}")
+
+// After the next collection, what was set aside is used again. Here that is
+// every second one of these pieces of memory, 120 MB in all, and nothing beside
+// them is ever freed.
+let pieces = [Ghul.Internal.Collector.allocate_kept(word(MEGABYTE)) for i in 0..240] |> LIST()
+
+free_half() is
+    for i in 0..pieces.count do
+        if i % 2 == 1 then
+            Ghul.Internal.Collector.free(pieces[i])
+            pieces[i] = 0w
+        fi
+    od
+
+    Ghul.GC.get_total_memory(true)
+si
+
+free_half()
+Ghul.Internal.Collector.take_new_memory(word(200L * MEGABYTE))
+Ghul.GC.get_total_memory(true)
+
+let settled = taken()
+
+for i in 0..pieces.count do
+    if pieces[i] == 0w then
+        pieces[i] = Ghul.Internal.Collector.allocate_kept(word(MEGABYTE))
+    fi
+od
+
+write_line("reused: {taken() - settled < 40L * MEGABYTE}")
+
+// With no more memory to get, it has to use what is free in the heap.
+@extern("", "setrlimit")
+set_limit(resource: int, limit: word) -> int
+
+@extern("", "calloc")
+allocate(count: word, size: word) -> word
+
+let limit = allocate(2w, 8w)
+
+Ghul.Interop.write[long](limit, 0, MEGABYTE)
+Ghul.Interop.write[long](limit, 8, MEGABYTE)
+
+free_half()
+
+// 9 is RLIMIT_AS, here less than the program has already.
+set_limit(9, limit)
+
+// An allocation for C code never collects.
+Ghul.Internal.Collector.take_new_memory(word(200L * MEGABYTE))
+write_line("for C: {Ghul.Internal.Collector.allocate_for_c(word(MEGABYTE)) != 0w}")
+
+Ghul.Internal.Collector.take_new_memory(word(200L * MEGABYTE))
+work(kept, 40, 100)
+write_line("right: {kept |> all(is_right)}")
