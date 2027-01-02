@@ -1,0 +1,8 @@
+Own: own_test
+$globals: global_test
+kept: true
+made again: true
+Own: own_test
+$globals: global_test
+same types: true
+found by name: true

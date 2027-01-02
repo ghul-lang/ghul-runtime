@@ -36,8 +36,9 @@ namespace Ghul.Reflection is
         /// The types reflection lists for the program: each class of its
         /// own that declares a method marked `@test()`, and a `$globals`
         /// type for each namespace whose global functions include one,
-        /// holding those as static methods. Throws `NotSupportedException`
-        /// where the program was built without descriptions of its types.
+        /// holding those as static methods. Code loaded into the running
+        /// program adds its own. Throws `NotSupportedException` where the
+        /// program was built without descriptions of its types.
         get_types() -> ARRAY[Type] => Ghul.Internal.TYPE_DESCRIPTIONS.roots()
     si
 
@@ -565,6 +566,7 @@ namespace Ghul.Internal is
             _describers = MAP[Type, (TYPE_DESCRIPTION) -> void]()
             _descriptions = MAP[Type, TYPE_DESCRIPTION]()
             _lock = Ghul.Internal.LOCK()
+            _added_roots = LIST[ROOT_TYPES]()
         si
 
         /// Records how to describe `type`, done the first time it is asked
@@ -645,27 +647,83 @@ namespace Ghul.Internal is
 
         _roots: ARRAY[Type]? static
 
+        // What the code loaded into the running program lists, in the order
+        // it was loaded, and everything taken in so far: the program's own
+        // first, then that.
+        _added_roots: LIST[ROOT_TYPES] static
+        _all_roots: ROOT_TYPES? static
+
         /// The types `Assembly.get_types` lists: each class of the program's
         /// own that declares a method marked `@test()`, and a type for each
         /// namespace whose global functions include one or are described,
         /// named as .NET names that namespace's `$globals` class. A source library's tests are
-        /// not the program's, so none of its types is listed. Throws
+        /// not the program's, so none of its types is listed. Code loaded
+        /// into the running program adds its own types to the list. Throws
         /// `NotSupportedException` where the program was built without
         /// descriptions of its types.
         roots() -> ARRAY[Type] static is
+            _lock.enter()
+
+            try
+                return _take_roots()
+            finally
+                _lock.exit()
+            yrt
+        si
+
+        _take_roots() -> ARRAY[Type] static is
             if let found = _roots then
                 return found
             fi
 
-            let roots = ROOT_TYPES()
+            let all = _all_roots ?? _own_roots()
 
-            _add_roots(roots)
+            _all_roots = all
 
-            let result = roots.types()
+            for roots in _added_roots do
+                all.take(roots)
+            od
+
+            _added_roots.clear()
+
+            let result = all.types()
 
             _roots = result
 
             return result
+        si
+
+        _own_roots() -> ROOT_TYPES static is
+            let result = ROOT_TYPES()
+
+            _add_roots(result)
+
+            return result
+        si
+
+        /// An empty collection for code that is being loaded into the running
+        /// program. The compiler makes the code fill it with the types and
+        /// functions it declares, then pass it to `end_added_roots`, before
+        /// anything else in the code runs.
+        begin_added_roots() -> ROOT_TYPES static => ROOT_TYPES()
+
+        /// Adds what loaded code declares to the types `roots` lists.
+        ///
+        /// - roots: what `begin_added_roots` returned, filled
+        end_added_roots(roots: ROOT_TYPES) static is
+            _lock.enter()
+
+            try
+                _added_roots.add(roots)
+                _roots = null
+            finally
+                _lock.exit()
+            yrt
+        si
+
+        // Describes `type` again the next time it is asked about.
+        forget(type: Type) static is
+            _descriptions.remove(type)
         si
 
         // The compiler gives this its body where the program describes its
@@ -684,11 +742,33 @@ namespace Ghul.Internal is
         _globals: MAP[string, LIST[(TYPE_DESCRIPTION) -> void]]
         _parameters: LIST[ParameterInfo]
 
+        // The type made for each namespace, kept so that it is the same one
+        // after more functions are added to it.
+        _global_types: MAP[string, Type]
+
         init() is
             _types = LIST[Type]()
             _namespaces = LIST[string]()
             _globals = MAP[string, LIST[(TYPE_DESCRIPTION) -> void]]()
             _parameters = LIST[ParameterInfo]()
+            _global_types = MAP[string, Type]()
+        si
+
+        /// Adds everything `other` has after what is here.
+        ///
+        /// - other: what was collected for code loaded later
+        take(other: ROOT_TYPES) is
+            _types.add_range(other._types)
+
+            for `namespace in other._namespaces do
+                for add in other._globals[`namespace] do
+                    _add_global(`namespace, add)
+                od
+
+                if let type = _global_types[?`namespace] then
+                    TYPE_DESCRIPTIONS.forget(type)
+                fi
+            od
         si
 
         _type(type: Type) is
@@ -834,19 +914,31 @@ namespace Ghul.Internal is
             let result = LIST[Type](_types)
 
             for `namespace in _namespaces do
-                let adds = _globals[`namespace]
-                let full_name = if `namespace.length > 0 then "{`namespace}.$globals" else "$globals" fi
+                if let made = _global_types[?`namespace] then
+                    result.add(made)
+                else
+                    let made = _make_global_type(`namespace)
 
-                result.add(Type(full_name, (description: TYPE_DESCRIPTION) is
+                    _global_types[`namespace] = made
+                    result.add(made)
+                fi
+            od
+
+            return result.to_array()
+        si
+
+        _make_global_type(`namespace: string) -> Type is
+            let adds = _globals[`namespace]
+            let full_name = if `namespace.length > 0 then "{`namespace}.$globals" else "$globals" fi
+
+            return
+                Type(full_name, (description: TYPE_DESCRIPTION) is
                     description.set_kind(TYPE_KIND.CLASS)
 
                     for add in adds do
                         add(description)
                     od
-                si))
-            od
-
-            return result.to_array()
+                si)
         si
     si
 
